@@ -1,0 +1,35 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Prisma generate
+        run: npx prisma generate
+      - name: Typecheck
+        run: npx tsc --noEmit
+      - name: Lint
+        run: npm run lint
+      - name: Unit & integration tests (business integrity, tenant isolation)
+        run: npm test
+      - name: Production build
+        run: npm run build
+      # E2E smoke terhadap server build:
+      - name: Start server & smoke test
+        run: |
+          npm run db:push
+          npm run db:seed
+          npm run start &
+          npx wait-on http://localhost:3000/login -t 60000
+          node scripts/smoke-test.mjs

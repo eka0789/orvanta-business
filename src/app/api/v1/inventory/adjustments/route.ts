@@ -1,0 +1,108 @@
+import { NextRequest } from 'next/server'
+import { z } from 'zod'
+import { withTenant, ok, parseBody, parseQuery, audit, withIdempotency } from '@/server/api'
+import { requirePermission } from '@/server/auth/session'
+import { prisma } from '@/server/db'
+import { applyMovement } from '@/server/services/stock-ledger'
+import { mapAccounts, postJournal } from '@/server/services/journal'
+import { nextDocNumber } from '@/server/services/numbering'
+import { D, DOC_TYPE } from '@/server/domain/enums'
+import { BusinessError } from '@/server/errors'
+
+const listQuery = z.object({
+  page: z.coerce.number().int().min(1).default(1),
+  pageSize: z.coerce.number().int().min(1).max(100).default(20),
+  status: z.string().optional(),
+})
+
+export const GET = withTenant(async (req, ctx) => {
+  requirePermission(ctx, 'inventory.view')
+  const q = parseQuery(req, listQuery)
+  const where = { tenantId: ctx.tenantId, ...(q.status ? { status: q.status } : {}) }
+  const [total, items] = await Promise.all([
+    prisma.stockAdjustment.count({ where }),
+    prisma.stockAdjustment.findMany({
+      where,
+      orderBy: { createdAt: 'desc' },
+      skip: (q.page - 1) * q.pageSize,
+      take: q.pageSize,
+      include: { warehouse: { select: { code: true, name: true } }, lines: { include: { product: { select: { code: true, name: true } } } } },
+    }),
+  ])
+  return ok({ items, pagination: { page: q.page, pageSize: q.pageSize, total } })
+})
+
+const createSchema = z.object({
+  warehouseId: z.string(),
+  reason: z.string().min(3).max(300),
+  adjDate: z.string().optional(),
+  lines: z.array(z.object({
+    productId: z.string(),
+    qtyChange: z.number(), // signed: + increase, - decrease
+    unitCost: z.number().nonnegative().default(0),
+    note: z.string().optional().nullable(),
+  })).min(1).max(100),
+})
+
+export const POST = withTenant(async (req, ctx) => {
+  requirePermission(ctx, 'inventory.operation')
+  const body = await parseBody(req, createSchema)
+  const warehouse = await prisma.warehouse.findFirst({ where: { id: body.warehouseId, tenantId: ctx.tenantId } })
+  if (!warehouse) return ok({ error: 'WAREHOUSE_NOT_FOUND' }, 404)
+
+  const result = await withIdempotency<{ id: string; code: string }>(ctx, req, '/api/v1/inventory/adjustments', async () => {
+    return prisma.$transaction(async (tx) => {
+      const code = await nextDocNumber(tx, ctx.tenantId, DOC_TYPE.ADJ)
+      const adj = await tx.stockAdjustment.create({
+        data: {
+          tenantId: ctx.tenantId, code, warehouseId: body.warehouseId,
+          reason: body.reason, adjDate: body.adjDate ? new Date(body.adjDate) : new Date(),
+          status: 'POSTED', createdBy: ctx.userId, postedAt: new Date(),
+          lines: {
+            create: body.lines.map((l) => ({ productId: l.productId, qtyChange: D(l.qtyChange), unitCost: D(l.unitCost), note: l.note })),
+          },
+        },
+        include: { lines: true },
+      })
+
+      // post movements + inventory adjustment journal atomically
+      let totalValue = D(0)
+      for (const line of adj.lines) {
+        const { newAvg } = await applyMovement(tx, ctx, {
+          warehouseId: adj.warehouseId, productId: line.productId,
+          qty: D(line.qtyChange), unitCost: D(line.unitCost),
+          type: D(line.qtyChange).greaterThan(0) ? 'ADJUSTMENT_IN' : 'ADJUSTMENT_OUT',
+          refType: 'STOCK_ADJUSTMENT', refId: adj.id, refNo: code,
+          note: adj.reason,
+          movedAt: adj.adjDate,
+        })
+        totalValue = totalValue.plus(D(line.qtyChange).greaterThan(0)
+          ? D(line.qtyChange).times(D(line.unitCost).isZero() ? newAvg : D(line.unitCost))
+          : newAvg.times(D(line.qtyChange).abs()))
+      }
+
+      if (totalValue.greaterThan(0)) {
+        const accounts = await mapAccounts(tx, ctx.tenantId, ['INVENTORY', 'INVENTORY_ADJUSTMENT'])
+        const isIncrease = adj.lines.some((l) => D(l.qtyChange).greaterThan(0))
+        const entry = await postJournal(tx, ctx, {
+          date: adj.adjDate,
+          description: `Stock adjustment ${code}: ${adj.reason}`,
+          sourceType: 'STOCK_ADJUSTMENT', sourceId: adj.id,
+          lines: isIncrease
+            ? [
+                { accountId: accounts.INVENTORY, debit: totalValue },
+                { accountId: accounts.INVENTORY_ADJUSTMENT, credit: totalValue },
+              ]
+            : [
+                { accountId: accounts.INVENTORY_ADJUSTMENT, debit: totalValue },
+                { accountId: accounts.INVENTORY, credit: totalValue },
+              ],
+        })
+        await tx.stockAdjustment.update({ where: { id: adj.id }, data: { journalEntryId: entry.id } })
+      }
+      await audit(ctx, 'POST', 'StockAdjustment', adj.id, { code, reason: adj.reason })
+      return { id: adj.id, code }
+    })
+  })
+  return ok(result, 201)
+})
