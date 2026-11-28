@@ -245,15 +245,15 @@ export default function DocumentsPage() {
                     <TBody>
                       {filteredItems.map((row) => (
                         <TR key={row.id}>
-                          <TD className="font-medium text-slate-900 dark:text-slate-100">{row.title}</TD>
+                          <TD className="max-w-[280px] font-medium text-slate-900 dark:text-slate-100"><span className="line-clamp-2" title={row.title}>{row.title}</span></TD>
                           <TD>
                             {sourceLabel(row)}
                             {row.fileName && <span className="ml-1.5 text-xs text-slate-400">{row.fileName}</span>}
                           </TD>
-                          <TD className="text-right tabular-nums">{row.content.length.toLocaleString('id-ID')} char</TD>
-                          <TD className="text-right tabular-nums">{row._count.chunks}</TD>
-                          <TD>{formatDate(row.createdAt)}</TD>
-                          <TD className="text-right">
+                          <TD className="whitespace-nowrap text-right tabular-nums">{row.content.length.toLocaleString('id-ID')} char</TD>
+                          <TD className="whitespace-nowrap text-right tabular-nums">{row._count.chunks}</TD>
+                          <TD className="whitespace-nowrap">{formatDate(row.createdAt)}</TD>
+                          <TD className="whitespace-nowrap text-right">
                             {canManage && (
                               <Button variant="ghost" size="icon" onClick={() => handleDelete(row)} disabled={del.isPending} aria-label={`Hapus ${row.title}`}>
                                 <Trash2 className="h-4 w-4 text-rose-500" />

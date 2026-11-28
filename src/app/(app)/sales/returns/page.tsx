@@ -110,7 +110,7 @@ export default function SalesReturnsPage() {
         </Toolbar>
 
         {isLoading && (
-          <Table>
+          <Table minW={1050}>
             <THead>
               <TR><TH>Kode</TH><TH>Tanggal</TH><TH>Invoice</TH><TH>Pelanggan</TH><TH>Gudang</TH><TH>Produk</TH><TH className="text-right">Total</TH><TH>Status</TH></TR>
             </THead>
@@ -127,7 +127,7 @@ export default function SalesReturnsPage() {
           )
           : (
             <>
-              <Table>
+              <Table minW={1050}>
                 <THead>
                   <TR>
                     <TH>Kode</TH><TH>Tanggal</TH><TH>Invoice</TH><TH>Pelanggan</TH><TH>Gudang</TH><TH>Produk</TH>
@@ -141,9 +141,9 @@ export default function SalesReturnsPage() {
                       <Fragment key={row.id}>
                         <TR>
                           <TD className="font-medium text-slate-900 dark:text-slate-100">{row.code}</TD>
-                          <TD>{formatDate(row.returnDate)}</TD>
+                          <TD className="whitespace-nowrap">{formatDate(row.returnDate)}</TD>
                           <TD>{row.invoice.code}</TD>
-                          <TD>
+                          <TD className="max-w-[280px]">
                             {row.invoice.customer.name}
                             <span className="ml-1.5 text-xs text-slate-400">{row.invoice.customer.code}</span>
                           </TD>
@@ -159,8 +159,8 @@ export default function SalesReturnsPage() {
                               {row.items.length} produk
                             </button>
                           </TD>
-                          <TD className="text-right font-medium tabular-nums">{formatRupiah(row.total)}</TD>
-                          <TD><Badge status={row.status}>{statusLabel(row.status)}</Badge></TD>
+                          <TD className="whitespace-nowrap text-right font-medium tabular-nums">{formatRupiah(row.total)}</TD>
+                          <TD className="whitespace-nowrap"><Badge status={row.status}>{statusLabel(row.status)}</Badge></TD>
                         </TR>
                         {isOpen && (
                           <TR>

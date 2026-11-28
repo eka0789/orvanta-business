@@ -125,7 +125,7 @@ export default function StockMovementsPage() {
         </Toolbar>
 
         {isLoading && (
-          <Table>
+          <Table minW={1050}>
             {tableHead}
             <TableSkeleton rows={8} cols={7} />
           </Table>
@@ -140,7 +140,7 @@ export default function StockMovementsPage() {
           )
           : (
             <>
-              <Table>
+              <Table minW={1050}>
                 {tableHead}
                 <TBody>
                   {data.items.map((m) => {
@@ -148,11 +148,11 @@ export default function StockMovementsPage() {
                     return (
                       <TR key={m.id}>
                         <TD className="whitespace-nowrap">{formatDateTime(m.movedAt)}</TD>
-                        <TD className="font-medium text-slate-900 dark:text-slate-100">{m.product.code} — {m.product.name}</TD>
-                        <TD><Badge status={m.type}>{TYPE_LABELS[m.type] ?? m.type}</Badge></TD>
+                        <TD className="max-w-[280px] font-medium text-slate-900 dark:text-slate-100">{m.product.code} — {m.product.name}</TD>
+                        <TD className="whitespace-nowrap"><Badge status={m.type}>{TYPE_LABELS[m.type] ?? m.type}</Badge></TD>
                         <TD>{m.refNo ?? '—'}</TD>
-                        <TD className={`text-right font-medium tabular-nums ${qty.className}`}>{qty.text}</TD>
-                        <TD className="text-right tabular-nums">{formatRupiah(m.unitCost)}</TD>
+                        <TD className={`whitespace-nowrap text-right font-medium tabular-nums ${qty.className}`}>{qty.text}</TD>
+                        <TD className="whitespace-nowrap text-right tabular-nums">{formatRupiah(m.unitCost)}</TD>
                         <TD className="max-w-64 truncate" title={m.note ?? undefined}>{m.note ?? '—'}</TD>
                       </TR>
                     )

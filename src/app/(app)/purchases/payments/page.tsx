@@ -218,9 +218,9 @@ export default function SupplierPaymentsPage() {
                   return (
                     <TR key={inv.id}>
                       <TD className="font-medium text-slate-900 dark:text-slate-100">{inv.code}</TD>
-                      <TD>{formatDate(inv.dueDate)}</TD>
-                      <TD><Badge status={inv.status}>{statusLabel(inv.status)}</Badge></TD>
-                      <TD className="text-right tabular-nums">{formatRupiah(outstanding)}</TD>
+                      <TD className="whitespace-nowrap">{formatDate(inv.dueDate)}</TD>
+                      <TD className="whitespace-nowrap"><Badge status={inv.status}>{statusLabel(inv.status)}</Badge></TD>
+                      <TD className="whitespace-nowrap text-right tabular-nums">{formatRupiah(outstanding)}</TD>
                       <TD>
                         <div className="flex items-center justify-end gap-2">
                           <Input
@@ -258,7 +258,7 @@ export default function SupplierPaymentsPage() {
       <Card>
         <CardHeader title="Riwayat Pembayaran" subtitle="Pembayaran supplier yang sudah diposting" />
         {historyLoading ? (
-          <Table>
+          <Table minW={1050}>
             <THead>
               <TR><TH>Kode</TH><TH>Tanggal</TH><TH>Supplier</TH><TH>Metode</TH><TH>Faktur</TH><TH>Referensi</TH><TH className="text-right">Jumlah</TH><TH>Status</TH></TR>
             </THead>
@@ -270,7 +270,7 @@ export default function SupplierPaymentsPage() {
           <EmptyState title="Belum ada pembayaran" description="Riwayat pembayaran supplier akan muncul di sini." />
         ) : history ? (
           <>
-            <Table>
+            <Table minW={1050}>
               <THead>
                 <TR>
                   <TH>Kode</TH><TH>Tanggal</TH><TH>Supplier</TH><TH>Metode</TH><TH>Faktur</TH><TH>Referensi</TH>
@@ -281,17 +281,17 @@ export default function SupplierPaymentsPage() {
                 {history.items.map((p) => (
                   <TR key={p.id}>
                     <TD className="font-medium text-slate-900 dark:text-slate-100">{p.code}</TD>
-                    <TD>{formatDate(p.paymentDate)}</TD>
-                    <TD>{p.supplier.name}<span className="ml-1.5 text-xs text-slate-400">{p.supplier.code}</span></TD>
+                    <TD className="whitespace-nowrap">{formatDate(p.paymentDate)}</TD>
+                    <TD className="max-w-[280px]">{p.supplier.name}<span className="ml-1.5 text-xs text-slate-400">{p.supplier.code}</span></TD>
                     <TD>{METHOD_LABELS[p.method] ?? p.method}</TD>
-                    <TD>
+                    <TD className="max-w-[280px]">
                       <span className="text-xs text-slate-600 dark:text-slate-400">
                         {p.allocations.map((a) => a.invoice.code).join(', ') || '—'}
                       </span>
                     </TD>
                     <TD>{p.reference ?? '—'}</TD>
-                    <TD className="text-right font-medium tabular-nums">{formatRupiah(p.amount)}</TD>
-                    <TD><Badge status={p.status}>{statusLabel(p.status)}</Badge></TD>
+                    <TD className="whitespace-nowrap text-right font-medium tabular-nums">{formatRupiah(p.amount)}</TD>
+                    <TD className="whitespace-nowrap"><Badge status={p.status}>{statusLabel(p.status)}</Badge></TD>
                   </TR>
                 ))}
               </TBody>

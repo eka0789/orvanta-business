@@ -96,7 +96,7 @@ export default function SalesInvoicesPage() {
         </Toolbar>
 
         {isLoading && (
-          <Table>
+          <Table minW={1150}>
             {tableHead}
             <TableSkeleton rows={8} cols={9} />
           </Table>
@@ -106,7 +106,7 @@ export default function SalesInvoicesPage() {
           ? <EmptyState title="Belum ada faktur" description="Faktur dibuat otomatis dari sales order yang sudah dikirim." />
           : (
             <>
-              <Table>
+              <Table minW={1150}>
                 {tableHead}
                 <TBody>
                   {data.items.map((inv) => {
@@ -115,23 +115,23 @@ export default function SalesInvoicesPage() {
                     return (
                       <TR key={inv.id}>
                         <TD className="font-medium text-slate-900 dark:text-slate-100">{inv.code}</TD>
-                        <TD>{formatDate(inv.invoiceDate)}</TD>
-                        <TD>{formatDate(inv.dueDate)}</TD>
-                        <TD>
+                        <TD className="whitespace-nowrap">{formatDate(inv.invoiceDate)}</TD>
+                        <TD className="whitespace-nowrap">{formatDate(inv.dueDate)}</TD>
+                        <TD className="max-w-[280px]">
                           <span className="font-medium text-slate-800 dark:text-slate-200">{inv.customer.name}</span>
                           <span className="ml-1.5 text-xs text-slate-400">{inv.customer.code}</span>
                         </TD>
                         <TD>{inv.salesOrder?.code ?? '—'}</TD>
-                        <TD className="text-right tabular-nums font-medium">{formatRupiah(inv.total)}</TD>
-                        <TD className="text-right tabular-nums text-indigo-600 dark:text-indigo-400">{formatRupiah(inv.paidAmount)}</TD>
-                        <TD className={cn('text-right tabular-nums', outstanding > 0 && 'font-medium', overdue && 'text-amber-600 dark:text-amber-400')}>
+                        <TD className="whitespace-nowrap text-right tabular-nums font-medium">{formatRupiah(inv.total)}</TD>
+                        <TD className="whitespace-nowrap text-right tabular-nums text-indigo-600 dark:text-indigo-400">{formatRupiah(inv.paidAmount)}</TD>
+                        <TD className={cn('whitespace-nowrap text-right tabular-nums', outstanding > 0 && 'font-medium', overdue && 'text-amber-600 dark:text-amber-400')}>
                           <div className="flex items-center justify-end gap-2">
                             <span className="tabular-nums">{outstanding > 0 ? formatRupiah(outstanding) : '—'}</span>
                             {/* Badge "Jatuh Tempo" memakai gaya rose dari STATUS_STYLES.REJECTED */}
                             {overdue && <Badge status="REJECTED">Jatuh Tempo</Badge>}
                           </div>
                         </TD>
-                        <TD><Badge status={inv.status}>{statusLabel(inv.status)}</Badge></TD>
+                        <TD className="whitespace-nowrap"><Badge status={inv.status}>{statusLabel(inv.status)}</Badge></TD>
                       </TR>
                     )
                   })}

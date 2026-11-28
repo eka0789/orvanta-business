@@ -99,7 +99,7 @@ export default function InventoryBalancesPage() {
         </Toolbar>
 
         {isLoading && (
-          <Table>
+          <Table minW={1050}>
             {tableHead}
             <TableSkeleton rows={8} cols={8} />
           </Table>
@@ -117,21 +117,21 @@ export default function InventoryBalancesPage() {
           )
           : (
             <>
-              <Table>
+              <Table minW={1050}>
                 {tableHead}
                 <TBody>
                   {data.items.map((b) => {
                     const belowMin = Number(b.product.minStock) > 0 && Number(b.qtyOnHand) < Number(b.product.minStock)
                     return (
                       <TR key={b.id} className={belowMin ? 'bg-amber-50/70 dark:bg-amber-950/30' : undefined}>
-                        <TD className="font-medium text-slate-900 dark:text-slate-100">{b.product.code} — {b.product.name}</TD>
+                        <TD className="max-w-[280px] font-medium text-slate-900 dark:text-slate-100">{b.product.code} — {b.product.name}</TD>
                         <TD>{b.warehouse.code} — {b.warehouse.name}</TD>
-                        <TD className="text-right tabular-nums">{formatNumber(b.qtyOnHand)}</TD>
-                        <TD className="text-right tabular-nums">{formatNumber(b.qtyReserved)}</TD>
-                        <TD className="text-right font-medium tabular-nums">{formatNumber(b.available)}</TD>
-                        <TD className="text-right tabular-nums">{formatRupiah(b.avgCost)}</TD>
-                        <TD className="text-right tabular-nums">{formatRupiah(b.valuation)}</TD>
-                        <TD>{belowMin ? <Badge status="PENDING">Di bawah min</Badge> : '—'}</TD>
+                        <TD className="whitespace-nowrap text-right tabular-nums">{formatNumber(b.qtyOnHand)}</TD>
+                        <TD className="whitespace-nowrap text-right tabular-nums">{formatNumber(b.qtyReserved)}</TD>
+                        <TD className="whitespace-nowrap text-right font-medium tabular-nums">{formatNumber(b.available)}</TD>
+                        <TD className="whitespace-nowrap text-right tabular-nums">{formatRupiah(b.avgCost)}</TD>
+                        <TD className="whitespace-nowrap text-right tabular-nums">{formatRupiah(b.valuation)}</TD>
+                        <TD className="whitespace-nowrap">{belowMin ? <Badge status="PENDING">Di bawah min</Badge> : '—'}</TD>
                       </TR>
                     )
                   })}

@@ -84,15 +84,15 @@ export default function CustomerClvPage() {
               <TBody>
                 {data.items.map((row) => (
                   <TR key={row.customerId}>
-                    <TD>
+                    <TD className="max-w-[280px]">
                       <span className="font-medium text-slate-900 dark:text-slate-100">{row.name}</span>
                       <span className="ml-1.5 text-xs text-slate-400">{row.code}</span>
                     </TD>
-                    <TD className="text-right tabular-nums">{row.invoiceCount}</TD>
-                    <TD className="text-right font-medium tabular-nums">{formatRupiah(row.total)}</TD>
-                    <TD className="text-right tabular-nums">{formatRupiah(row.realized)}</TD>
-                    <TD>{formatDate(row.firstInvoiceDate)}</TD>
-                    <TD>{formatDate(row.lastInvoiceDate)}</TD>
+                    <TD className="whitespace-nowrap text-right tabular-nums">{row.invoiceCount}</TD>
+                    <TD className="whitespace-nowrap text-right font-medium tabular-nums">{formatRupiah(row.total)}</TD>
+                    <TD className="whitespace-nowrap text-right tabular-nums">{formatRupiah(row.realized)}</TD>
+                    <TD className="whitespace-nowrap">{formatDate(row.firstInvoiceDate)}</TD>
+                    <TD className="whitespace-nowrap">{formatDate(row.lastInvoiceDate)}</TD>
                   </TR>
                 ))}
               </TBody>

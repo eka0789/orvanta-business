@@ -107,14 +107,14 @@ function RiskyRow({ item, open, onToggle }: { item: ForecastItem; open: boolean;
         <TD className="w-8">
           {open ? <ChevronDown className="h-4 w-4 text-slate-400" /> : <ChevronRight className="h-4 w-4 text-slate-400" />}
         </TD>
-        <TD>
+        <TD className="max-w-[280px]">
           <span className="font-medium text-slate-900 dark:text-slate-100">{item.produk}</span>
           <span className="block text-xs text-slate-400 dark:text-slate-500">{item.kode}</span>
         </TD>
-        <TD><TrendBadge tren={item.tren} /></TD>
-        <TD className="text-right tabular-nums">{formatNumber(item.permintaanHarianRata2)}</TD>
-        <TD className="text-right tabular-nums">{formatNumber(item.stokTersedia)}</TD>
-        <TD className="text-right tabular-nums">
+        <TD className="whitespace-nowrap"><TrendBadge tren={item.tren} /></TD>
+        <TD className="whitespace-nowrap text-right tabular-nums">{formatNumber(item.permintaanHarianRata2)}</TD>
+        <TD className="whitespace-nowrap text-right tabular-nums">{formatNumber(item.stokTersedia)}</TD>
+        <TD className="whitespace-nowrap text-right tabular-nums">
           {item.estimasiHariHabis !== null ? (
             <>
               <span className={cn(
@@ -131,8 +131,8 @@ function RiskyRow({ item, open, onToggle }: { item: ForecastItem; open: boolean;
             '—'
           )}
         </TD>
-        <TD className="text-right tabular-nums">{formatNumber(item.safetyStockSaran)}</TD>
-        <TD className="text-right tabular-nums">{formatNumber(item.reorderPointSaran)}</TD>
+        <TD className="whitespace-nowrap text-right tabular-nums">{formatNumber(item.safetyStockSaran)}</TD>
+        <TD className="whitespace-nowrap text-right tabular-nums">{formatNumber(item.reorderPointSaran)}</TD>
         <TD className="max-w-56">
           <span className="line-clamp-2 text-xs text-slate-500 dark:text-slate-400">{item.rekomendasi}</span>
         </TD>
@@ -248,7 +248,7 @@ export default function AiForecastPage() {
               }
             />
             {isLoading ? (
-              <Table>
+              <Table minW={1150}>
                 <THead>
                   <TR>
                     <TH className="w-8" />
@@ -267,7 +267,7 @@ export default function AiForecastPage() {
                 description="Semua produk bertipe GOODS aktif punya estimasi stok lebih dari 14 hari ke depan."
               />
             ) : (
-              <Table>
+              <Table minW={1150}>
                 <THead>
                   <TR>
                     <TH className="w-8" />
@@ -318,9 +318,9 @@ export default function AiForecastPage() {
                   {data.slowMoving.map((r) => (
                     <TR key={r.kode}>
                       <TD className="font-medium text-slate-900 dark:text-slate-100">{r.kode}</TD>
-                      <TD>{r.produk}</TD>
-                      <TD className="text-right tabular-nums">{formatNumber(r.stokTersedia)}</TD>
-                      <TD className="text-xs text-slate-500 dark:text-slate-400">{r.rekomendasi}</TD>
+                      <TD className="max-w-[280px]"><span className="line-clamp-2" title={r.produk}>{r.produk}</span></TD>
+                      <TD className="whitespace-nowrap text-right tabular-nums">{formatNumber(r.stokTersedia)}</TD>
+                      <TD className="max-w-[280px] text-xs text-slate-500 dark:text-slate-400"><span className="line-clamp-2" title={r.rekomendasi}>{r.rekomendasi}</span></TD>
                     </TR>
                   ))}
                 </TBody>

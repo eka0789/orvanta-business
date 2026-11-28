@@ -146,7 +146,7 @@ export default function FixedAssetsPage() {
         </Toolbar>
 
         {isLoading && (
-          <Table>
+          <Table minW={1150}>
             <THead>
               <TR><TH>Kode</TH><TH>Nama</TH><TH>Kategori</TH><TH>Tgl Perolehan</TH><TH className="text-right">Harga Perolehan</TH><TH className="text-right">Akumulasi Depresiasi</TH><TH className="text-right">Nilai Buku</TH><TH>Umur</TH><TH>Status</TH></TR>
             </THead>
@@ -162,7 +162,7 @@ export default function FixedAssetsPage() {
             />
           )
           : (
-            <Table>
+            <Table minW={1150}>
               <THead>
                 <TR>
                   <TH>Kode</TH><TH>Nama</TH><TH>Kategori</TH><TH>Tgl Perolehan</TH>
@@ -174,15 +174,15 @@ export default function FixedAssetsPage() {
                 {filteredAssets.map((a) => (
                   <TR key={a.id}>
                     <TD className="font-medium text-slate-900 dark:text-slate-100">{a.code}</TD>
-                    <TD>{a.name}</TD>
+                    <TD className="max-w-[280px]"><span className="line-clamp-2" title={a.name}>{a.name}</span></TD>
                     <TD>{a.category ?? '—'}</TD>
-                    <TD>{formatDate(a.acquisitionDate)}</TD>
-                    <TD className="text-right tabular-nums">{formatRupiah(a.cost)}</TD>
-                    <TD className="text-right tabular-nums">{formatRupiah(a.accumulatedDepreciation)}</TD>
-                    <TD className="text-right font-medium tabular-nums">{formatRupiah(Number(a.cost) - Number(a.accumulatedDepreciation))}</TD>
-                    <TD>{a.usefulLifeMonths} bln</TD>
+                    <TD className="whitespace-nowrap">{formatDate(a.acquisitionDate)}</TD>
+                    <TD className="whitespace-nowrap text-right tabular-nums">{formatRupiah(a.cost)}</TD>
+                    <TD className="whitespace-nowrap text-right tabular-nums">{formatRupiah(a.accumulatedDepreciation)}</TD>
+                    <TD className="whitespace-nowrap text-right font-medium tabular-nums">{formatRupiah(Number(a.cost) - Number(a.accumulatedDepreciation))}</TD>
+                    <TD className="whitespace-nowrap">{a.usefulLifeMonths} bln</TD>
                     {/* DISPOSED tidak ada di STATUS_STYLES — pakai gaya rose yang sudah ada */}
-                    <TD><Badge status={a.status === 'DISPOSED' ? 'CANCELLED' : a.status}>{assetStatusLabel(a.status)}</Badge></TD>
+                    <TD className="whitespace-nowrap"><Badge status={a.status === 'DISPOSED' ? 'CANCELLED' : a.status}>{assetStatusLabel(a.status)}</Badge></TD>
                   </TR>
                 ))}
               </TBody>
@@ -268,8 +268,8 @@ function DepreciationCard({ runs, onClose }: { runs: DepreciationRun[]; onClose:
                 {runs.map((r) => (
                   <TR key={r.id}>
                     <TD className="font-medium text-slate-900 dark:text-slate-100">{periodKey(r.year, r.month)}</TD>
-                    <TD className="text-right tabular-nums">{formatRupiah(r.totalAmount)}</TD>
-                    <TD>{formatDateTime(r.postedAt)}</TD>
+                    <TD className="whitespace-nowrap text-right tabular-nums">{formatRupiah(r.totalAmount)}</TD>
+                    <TD className="whitespace-nowrap">{formatDateTime(r.postedAt)}</TD>
                   </TR>
                 ))}
               </TBody>

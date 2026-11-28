@@ -139,11 +139,11 @@ export default function CustomersPage() {
                 {data.customers.map((c) => (
                   <TR key={c.id}>
                     <TD className="font-medium text-slate-900 dark:text-slate-100">{c.code}</TD>
-                    <TD>{c.name}</TD>
+                    <TD className="max-w-[280px]"><span className="line-clamp-2" title={c.name}>{c.name}</span></TD>
                     <TD>{c.city ?? '—'}</TD>
                     <TD>{c.phone ?? '—'}</TD>
-                    <TD className="text-right tabular-nums">{formatRupiah(c.creditLimit)}</TD>
-                    <TD className="text-right tabular-nums">{c.paymentTermDays} hari</TD>
+                    <TD className="whitespace-nowrap text-right tabular-nums">{formatRupiah(c.creditLimit)}</TD>
+                    <TD className="whitespace-nowrap text-right tabular-nums">{c.paymentTermDays} hari</TD>
                   </TR>
                 ))}
               </TBody>

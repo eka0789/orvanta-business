@@ -168,7 +168,7 @@ export default function EmployeesPage() {
         </Toolbar>
 
         {isLoading && (
-          <Table>
+          <Table minW={1250}>
             <THead>
               <TR><TH></TH><TH>Kode</TH><TH>Nama</TH><TH>Jabatan</TH><TH>Departemen</TH><TH>Tgl Masuk</TH><TH className="text-right">Gaji Pokok</TH><TH className="text-right">Tunjangan</TH><TH className="text-right">Potongan</TH><TH>Status</TH>{canManage && <TH></TH>}</TR>
             </THead>
@@ -180,7 +180,7 @@ export default function EmployeesPage() {
           ? <EmptyState title="Belum ada karyawan" description="Tambahkan karyawan untuk mulai mengelola payroll." action={canManage ? <Button size="sm" onClick={() => setShowForm(true)}><Plus className="h-3.5 w-3.5" /> Karyawan Baru</Button> : undefined} />
           : (
             <>
-              <Table>
+              <Table minW={1250}>
                 <THead>
                   <TR>
                     <TH className="w-8"></TH>
@@ -252,25 +252,25 @@ function EmployeeRow({ row, canManage, onChanged }: { row: Employee; canManage: 
           </button>
         </TD>
         <TD className="font-medium text-slate-900 dark:text-slate-100">{row.code}</TD>
-        <TD>
+        <TD className="max-w-[280px]">
           {editing ? <Input value={name} onChange={(e) => setName(e.target.value)} className="min-w-40" /> : row.name}
           {row.email && !editing && <span className="block text-xs text-slate-400">{row.email}</span>}
         </TD>
         <TD>{row.position ?? '—'}</TD>
         <TD>{row.department ?? '—'}</TD>
-        <TD>{formatDate(row.hireDate)}</TD>
-        <TD className="text-right tabular-nums">
+        <TD className="whitespace-nowrap">{formatDate(row.hireDate)}</TD>
+        <TD className="whitespace-nowrap text-right tabular-nums">
           {editing ? <Input type="number" min={0} value={baseSalary} onChange={(e) => setBaseSalary(e.target.value)} className="w-32 text-right" /> : formatRupiah(row.baseSalary)}
         </TD>
-        <TD className="text-right tabular-nums">
+        <TD className="whitespace-nowrap text-right tabular-nums">
           {formatRupiah(totalAllowance)}
           {allowances.length > 0 && <span className="ml-1 text-xs text-slate-400">({allowances.length})</span>}
         </TD>
-        <TD className="text-right tabular-nums">
+        <TD className="whitespace-nowrap text-right tabular-nums">
           {formatRupiah(totalDeduction)}
           {deductions.length > 0 && <span className="ml-1 text-xs text-slate-400">({deductions.length})</span>}
         </TD>
-        <TD>
+        <TD className="whitespace-nowrap">
           {editing
             ? (
               <Select value={status} onChange={(e) => setStatus(e.target.value)} className="w-32">
@@ -280,7 +280,7 @@ function EmployeeRow({ row, canManage, onChanged }: { row: Employee; canManage: 
             : <Badge status={row.status}>{statusLabel(row.status)}</Badge>}
         </TD>
         {canManage && (
-          <TD>
+          <TD className="whitespace-nowrap text-right">
             {editing ? (
               <div className="flex items-center gap-1.5">
                 <Button size="sm" loading={patch.isPending} onClick={save}>Simpan</Button>

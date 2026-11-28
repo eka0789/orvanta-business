@@ -72,7 +72,7 @@ export default function PurchaseOrdersPage() {
         </Toolbar>
 
         {isLoading && (
-          <Table>
+          <Table minW={1050}>
             <THead>
               <TR><TH>Kode</TH><TH>Supplier</TH><TH>Gudang</TH><TH>Tgl Order</TH><TH>Status</TH><TH>Goods Receipt</TH><TH className="text-right">Total</TH></TR>
             </THead>
@@ -84,7 +84,7 @@ export default function PurchaseOrdersPage() {
           ? <EmptyState title="Belum ada purchase order" description="Buat PO pertama untuk memulai pembelian ke supplier." action={<Link href="/purchases/orders/new"><Button size="sm">Buat PO</Button></Link>} />
           : (
             <>
-              <Table>
+              <Table minW={1050}>
                 <THead>
                   <TR>
                     <TH>Kode</TH><TH>Supplier</TH><TH>Gudang</TH><TH>Tgl Order</TH>
@@ -98,16 +98,16 @@ export default function PurchaseOrdersPage() {
                       <TD className="font-medium text-slate-900 dark:text-slate-100">
                         <Link href={`/purchases/orders/${po.id}`} className="text-indigo-600 hover:underline dark:text-indigo-400">{po.code}</Link>
                       </TD>
-                      <TD>{po.supplier.name}<span className="ml-1.5 text-xs text-slate-400">{po.supplier.code}</span></TD>
+                      <TD className="max-w-[280px]">{po.supplier.name}<span className="ml-1.5 text-xs text-slate-400">{po.supplier.code}</span></TD>
                       <TD>{po.warehouse.code} — {po.warehouse.name}</TD>
-                      <TD>{formatDate(po.orderDate)}</TD>
-                      <TD><Badge status={po.status}>{statusLabel(po.status)}</Badge></TD>
+                      <TD className="whitespace-nowrap">{formatDate(po.orderDate)}</TD>
+                      <TD className="whitespace-nowrap"><Badge status={po.status}>{statusLabel(po.status)}</Badge></TD>
                       <TD>
                         {po.goodsReceipts.length > 0
                           ? <span className="text-slate-700 dark:text-slate-300">{po.goodsReceipts.length} GR</span>
                           : <span className="text-slate-400">—</span>}
                       </TD>
-                      <TD className="text-right tabular-nums font-medium">{formatRupiah(po.total)}</TD>
+                      <TD className="whitespace-nowrap text-right tabular-nums font-medium">{formatRupiah(po.total)}</TD>
                     </TR>
                   ))}
                 </TBody>

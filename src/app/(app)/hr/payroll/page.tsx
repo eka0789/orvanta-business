@@ -197,14 +197,14 @@ export default function PayrollPage() {
                 <TBody>
                   {period.payslips.map((slip) => (
                     <TR key={slip.id}>
-                      <TD className="font-medium text-slate-900 dark:text-slate-100">
+                      <TD className="max-w-[280px] font-medium text-slate-900 dark:text-slate-100">
                         {slip.employee.code} — {slip.employee.name}
                       </TD>
                       <TD>{slip.employee.position ?? '—'}</TD>
-                      <TD className="text-right tabular-nums">{formatRupiah(slip.baseSalary)}</TD>
-                      <TD className="text-right tabular-nums">{formatRupiah(slip.allowances)}</TD>
-                      <TD className="text-right tabular-nums">{formatRupiah(slip.deductions)}</TD>
-                      <TD className="text-right font-medium tabular-nums">{formatRupiah(slip.net)}</TD>
+                      <TD className="whitespace-nowrap text-right tabular-nums">{formatRupiah(slip.baseSalary)}</TD>
+                      <TD className="whitespace-nowrap text-right tabular-nums">{formatRupiah(slip.allowances)}</TD>
+                      <TD className="whitespace-nowrap text-right tabular-nums">{formatRupiah(slip.deductions)}</TD>
+                      <TD className="whitespace-nowrap text-right font-medium tabular-nums">{formatRupiah(slip.net)}</TD>
                     </TR>
                   ))}
                 </TBody>

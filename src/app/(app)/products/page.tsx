@@ -89,7 +89,7 @@ export default function ProductsPage() {
         </Toolbar>
 
         {isLoading && (
-          <Table>
+          <Table minW={1050}>
             {tableHead}
             <TableSkeleton rows={8} cols={8} />
           </Table>
@@ -99,7 +99,7 @@ export default function ProductsPage() {
           ? <EmptyState title="Belum ada produk" description="Tambahkan produk pertama Anda untuk mulai bertransaksi." action={<Link href="/products/new"><Button size="sm">Tambah Produk</Button></Link>} />
           : (
             <>
-              <Table>
+              <Table minW={1050}>
                 {tableHead}
                 <TBody>
                   {data.items.map((p) => (
@@ -107,13 +107,13 @@ export default function ProductsPage() {
                       <TD className="font-medium text-slate-900 dark:text-slate-100">
                         <Link href={`/products/${p.id}`} className="text-indigo-600 hover:underline dark:text-indigo-400">{p.code}</Link>
                       </TD>
-                      <TD>{p.name}</TD>
+                      <TD className="max-w-[280px]"><span className="line-clamp-2" title={p.name}>{p.name}</span></TD>
                       <TD>{p.category?.name ?? '—'}</TD>
-                      <TD><Badge status={p.type === 'GOODS' ? 'ACTIVE' : 'DRAFT'}>{p.type === 'GOODS' ? 'Barang' : 'Jasa'}</Badge></TD>
-                      <TD className="text-right tabular-nums">{formatRupiah(p.defaultPrice)}</TD>
-                      <TD className="text-right tabular-nums">{formatNumber(p.minStock)} {p.baseUnit.code}</TD>
-                      <TD><Badge status={p.status}>{statusLabel(p.status)}</Badge></TD>
-                      <TD className="text-right">
+                      <TD className="whitespace-nowrap"><Badge status={p.type === 'GOODS' ? 'ACTIVE' : 'DRAFT'}>{p.type === 'GOODS' ? 'Barang' : 'Jasa'}</Badge></TD>
+                      <TD className="whitespace-nowrap text-right tabular-nums">{formatRupiah(p.defaultPrice)}</TD>
+                      <TD className="whitespace-nowrap text-right tabular-nums">{formatNumber(p.minStock)} {p.baseUnit.code}</TD>
+                      <TD className="whitespace-nowrap"><Badge status={p.status}>{statusLabel(p.status)}</Badge></TD>
+                      <TD className="whitespace-nowrap text-right">
                         <Button
                           variant="ghost" size="sm"
                           onClick={() => handleDelete(p)}

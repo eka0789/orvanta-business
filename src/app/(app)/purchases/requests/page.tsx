@@ -233,7 +233,7 @@ export default function PurchaseRequestsPage() {
         </Toolbar>
 
         {isLoading && (
-          <Table>
+          <Table minW={1150}>
             <THead>
               <TR>
                 <TH>Kode</TH><TH>Cabang</TH><TH>Item</TH>
@@ -249,7 +249,7 @@ export default function PurchaseRequestsPage() {
           ? <EmptyState title="Belum ada permintaan pembelian" description="Buat PR pertama untuk memulai proses pembelian." />
           : (
             <>
-              <Table>
+              <Table minW={1150}>
                 <THead>
                   <TR>
                     <TH>Kode</TH><TH>Cabang</TH><TH>Item</TH>
@@ -305,7 +305,7 @@ function PRRows(props: {
       <TR>
         <TD className="font-medium text-slate-900 dark:text-slate-100">{pr.code}</TD>
         <TD>{pr.branch.code} — {pr.branch.name}</TD>
-        <TD>
+        <TD className="max-w-[280px]">
           {first ? (
             <button type="button" onClick={onToggle} className="group flex items-center gap-1.5 text-left text-slate-700 dark:text-slate-300">
               {expanded
@@ -318,16 +318,16 @@ function PRRows(props: {
             </button>
           ) : '—'}
         </TD>
-        <TD className="text-right tabular-nums">{formatRupiah(estTotalRow)}</TD>
-        <TD>{formatDate(pr.requestDate)}</TD>
-        <TD>{pr.neededBy ? formatDate(pr.neededBy) : '—'}</TD>
-        <TD><Badge status={pr.status}>{statusLabel(pr.status)}</Badge></TD>
-        <TD>
+        <TD className="whitespace-nowrap text-right tabular-nums">{formatRupiah(estTotalRow)}</TD>
+        <TD className="whitespace-nowrap">{formatDate(pr.requestDate)}</TD>
+        <TD className="whitespace-nowrap">{pr.neededBy ? formatDate(pr.neededBy) : '—'}</TD>
+        <TD className="whitespace-nowrap"><Badge status={pr.status}>{statusLabel(pr.status)}</Badge></TD>
+        <TD className="whitespace-nowrap">
           {approval
             ? <Badge status={approval.status}>{APPROVAL_LABELS[approval.status] ?? approval.status}</Badge>
             : <span className="text-slate-400">—</span>}
         </TD>
-        <TD className="text-right">
+        <TD className="whitespace-nowrap text-right">
           {canSubmitApproval && (
             <Button variant="outline" size="sm" loading={submitting} onClick={onApprove}>
               <Send className="h-3.5 w-3.5" /> Ajukan Approval

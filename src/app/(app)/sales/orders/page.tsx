@@ -97,7 +97,7 @@ export default function SalesOrdersPage() {
         </Toolbar>
 
         {isLoading && (
-          <Table>
+          <Table minW={1150}>
             {tableHead}
             <TableSkeleton rows={8} cols={9} />
           </Table>
@@ -107,7 +107,7 @@ export default function SalesOrdersPage() {
           ? <EmptyState title="Belum ada sales order" description="Buat order penjualan pertama untuk mulai menjual." action={<Link href="/sales/orders/new"><Button size="sm">Buat Order</Button></Link>} />
           : (
             <>
-              <Table>
+              <Table minW={1150}>
                 {tableHead}
                 <TBody>
                   {data.items.map((so) => (
@@ -115,17 +115,17 @@ export default function SalesOrdersPage() {
                       <TD className="font-medium text-slate-900 dark:text-slate-100">
                         <Link href={`/sales/orders/${so.id}`} className="text-indigo-600 hover:underline dark:text-indigo-400">{so.code}</Link>
                       </TD>
-                      <TD>
+                      <TD className="max-w-[280px]">
                         <span className="font-medium text-slate-800 dark:text-slate-200">{so.customer.name}</span>
                         <span className="ml-1.5 text-xs text-slate-400">{so.customer.code}</span>
                       </TD>
                       <TD>{so.warehouse.code}</TD>
-                      <TD>{formatDate(so.orderDate)}</TD>
+                      <TD className="whitespace-nowrap">{formatDate(so.orderDate)}</TD>
                       <TD>{so.paymentType === 'CASH' ? 'Tunai' : 'Kredit'}</TD>
-                      <TD className="text-right tabular-nums">{so._count.deliveries}</TD>
-                      <TD className="text-right tabular-nums">{so._count.invoices}</TD>
-                      <TD className="text-right tabular-nums font-medium">{formatRupiah(so.total)}</TD>
-                      <TD><Badge status={so.status}>{statusLabel(so.status)}</Badge></TD>
+                      <TD className="whitespace-nowrap text-right tabular-nums">{so._count.deliveries}</TD>
+                      <TD className="whitespace-nowrap text-right tabular-nums">{so._count.invoices}</TD>
+                      <TD className="whitespace-nowrap text-right tabular-nums font-medium">{formatRupiah(so.total)}</TD>
+                      <TD className="whitespace-nowrap"><Badge status={so.status}>{statusLabel(so.status)}</Badge></TD>
                     </TR>
                   ))}
                 </TBody>

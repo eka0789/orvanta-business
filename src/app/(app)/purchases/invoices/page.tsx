@@ -121,7 +121,7 @@ export default function SupplierInvoicesPage() {
         </Toolbar>
 
         {isLoading && (
-          <Table>
+          <Table minW={1150}>
             <THead>
               <TR><TH>Kode</TH><TH>Tanggal</TH><TH>Jatuh Tempo</TH><TH>Supplier</TH><TH>PO</TH><TH className="text-right">Total</TH><TH className="text-right">Dibayar</TH><TH className="text-right">Outstanding</TH><TH>Status</TH></TR>
             </THead>
@@ -133,7 +133,7 @@ export default function SupplierInvoicesPage() {
           ? <EmptyState title="Belum ada faktur supplier" description="Faktur dibuat dari purchase order yang sudah menerima barang." />
           : (
             <>
-              <Table>
+              <Table minW={1150}>
                 <THead>
                   <TR>
                     <TH>Kode</TH><TH>Tanggal</TH><TH>Jatuh Tempo</TH><TH>Supplier</TH><TH>PO</TH>
@@ -145,8 +145,8 @@ export default function SupplierInvoicesPage() {
                   {data.items.map((row) => (
                     <TR key={row.id}>
                       <TD className="font-medium text-slate-900 dark:text-slate-100">{row.code}</TD>
-                      <TD>{formatDate(row.invoiceDate)}</TD>
-                      <TD>
+                      <TD className="whitespace-nowrap">{formatDate(row.invoiceDate)}</TD>
+                      <TD className="whitespace-nowrap">
                         <span className={isOverdue(row) ? 'text-rose-600 dark:text-rose-400' : undefined}>{formatDate(row.dueDate)}</span>
                         {isOverdue(row) && (
                           <span className="ml-2 inline-flex items-center rounded-full bg-amber-100 px-2 py-0.5 text-[11px] font-medium text-amber-700 dark:bg-amber-950 dark:text-amber-300">
@@ -154,12 +154,12 @@ export default function SupplierInvoicesPage() {
                           </span>
                         )}
                       </TD>
-                      <TD>{row.supplier.name}<span className="ml-1.5 text-xs text-slate-400">{row.supplier.code}</span></TD>
+                      <TD className="max-w-[280px]">{row.supplier.name}<span className="ml-1.5 text-xs text-slate-400">{row.supplier.code}</span></TD>
                       <TD>{row.purchaseOrder?.code ?? '—'}</TD>
-                      <TD className="text-right tabular-nums">{formatRupiah(row.total)}</TD>
-                      <TD className="text-right tabular-nums">{formatRupiah(row.paidAmount)}</TD>
-                      <TD className="text-right font-medium tabular-nums">{formatRupiah(outstandingOf(row))}</TD>
-                      <TD><Badge status={row.status}>{statusLabel(row.status)}</Badge></TD>
+                      <TD className="whitespace-nowrap text-right tabular-nums">{formatRupiah(row.total)}</TD>
+                      <TD className="whitespace-nowrap text-right tabular-nums">{formatRupiah(row.paidAmount)}</TD>
+                      <TD className="whitespace-nowrap text-right font-medium tabular-nums">{formatRupiah(outstandingOf(row))}</TD>
+                      <TD className="whitespace-nowrap"><Badge status={row.status}>{statusLabel(row.status)}</Badge></TD>
                     </TR>
                   ))}
                 </TBody>

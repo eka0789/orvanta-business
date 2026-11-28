@@ -182,14 +182,14 @@ export default function SalesPaymentsPage() {
                       const outstanding = outstandingOf(inv)
                       return (
                         <TR key={inv.id}>
-                          <TD>
+                          <TD className="whitespace-nowrap">
                             <span className="font-medium text-slate-800 dark:text-slate-200">{inv.code}</span>
                             <span className="ml-1.5"><Badge status={inv.status}>{statusLabel(inv.status)}</Badge></span>
                           </TD>
-                          <TD>{formatDate(inv.dueDate)}</TD>
-                          <TD className="text-right tabular-nums">{formatRupiah(inv.total)}</TD>
-                          <TD className="text-right tabular-nums">{formatRupiah(inv.paidAmount)}</TD>
-                          <TD className="text-right tabular-nums font-medium">{formatRupiah(outstanding)}</TD>
+                          <TD className="whitespace-nowrap">{formatDate(inv.dueDate)}</TD>
+                          <TD className="whitespace-nowrap text-right tabular-nums">{formatRupiah(inv.total)}</TD>
+                          <TD className="whitespace-nowrap text-right tabular-nums">{formatRupiah(inv.paidAmount)}</TD>
+                          <TD className="whitespace-nowrap text-right tabular-nums font-medium">{formatRupiah(outstanding)}</TD>
                           <TD className="w-64">
                             <div className="flex items-center gap-1.5">
                               <Input
@@ -231,7 +231,7 @@ export default function SalesPaymentsPage() {
       <Card>
         <CardHeader title="Riwayat Pembayaran" />
         {history.isLoading && (
-          <Table>
+          <Table minW={1050}>
             {historyHead}
             <TableSkeleton rows={5} cols={7} />
           </Table>
@@ -241,23 +241,23 @@ export default function SalesPaymentsPage() {
           <EmptyState title="Belum ada pembayaran" description="Pembayaran pelanggan yang dicatat akan muncul di sini." />
         ) : (
           <>
-            <Table>
+            <Table minW={1050}>
               {historyHead}
               <TBody>
                 {history.data.items.map((p) => (
                   <TR key={p.id}>
                     <TD className="font-medium text-slate-900 dark:text-slate-100">{p.code}</TD>
-                    <TD>{formatDate(p.paymentDate)}</TD>
+                    <TD className="whitespace-nowrap">{formatDate(p.paymentDate)}</TD>
                     <TD>{METHOD_LABELS[p.method] ?? p.method}</TD>
-                    <TD>
+                    <TD className="max-w-[280px]">
                       <span className="font-medium text-slate-800 dark:text-slate-200">{p.customer.name}</span>
                       <span className="ml-1.5 text-xs text-slate-400">{p.customer.code}</span>
                     </TD>
-                    <TD className="text-xs text-slate-500 dark:text-slate-400">
+                    <TD className="max-w-[280px] text-xs text-slate-500 dark:text-slate-400">
                       {p.allocations.map((al, i) => `${i > 0 ? ', ' : ''}${al.invoice.code}: ${formatRupiah(al.amount)}`)}
                     </TD>
-                    <TD className="text-right tabular-nums font-medium">{formatRupiah(p.amount)}</TD>
-                    <TD><Badge status={p.status}>{statusLabel(p.status)}</Badge></TD>
+                    <TD className="whitespace-nowrap text-right tabular-nums font-medium">{formatRupiah(p.amount)}</TD>
+                    <TD className="whitespace-nowrap"><Badge status={p.status}>{statusLabel(p.status)}</Badge></TD>
                   </TR>
                 ))}
               </TBody>
