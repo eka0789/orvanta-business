@@ -429,25 +429,66 @@ async function main() {
     }
   }
 
+  // Booster: order November bernilai lebih besar (fully paid) agar dashboard tampak sehat
+  console.log('November booster orders...')
+  for (let i = 0; i < 8; i++) {
+    const customerId = customers[pick(customerCodes)]
+    const wh = pick([whJak.id, whSmg.id, whSby.id])
+    const soDate = daysAgo(randInt(1, 22))
+    const soProducts = [...new Set(Array.from({ length: randInt(3, 5) }, () => pick(products)))]
+    try {
+      await prisma.$transaction(async (tx) => {
+        const items = soProducts.map((p) => ({ productId: p.id, qty: randInt(150, 350), price: p.price }))
+        const subtotal = items.reduce((a, it) => a.plus(D(it.qty).times(D(it.price))), new P.Decimal(0)).toDecimalPlaces(2)
+        const tax = subtotal.times(0.11).toDecimalPlaces(2)
+        const code = await nextDocNumber(tx, salesMgr.tenantId, 'SO')
+        const so = await tx.salesOrder.create({
+          data: {
+            tenantId: tenant.id, code, customerId, warehouseId: wh, orderDate: soDate,
+            paymentType: 'CASH', status: 'DRAFT', createdBy: salesMgr.userId,
+            subtotal, taxAmount: tax, total: subtotal.plus(tax),
+            items: { create: items.map((it) => ({ productId: it.productId, qty: D(it.qty), price: D(it.price), subtotal: D(it.qty).times(D(it.price)).toDecimalPlaces(2), total: D(it.qty).times(D(it.price)).toDecimalPlaces(2) })) },
+          },
+          include: { items: true },
+        })
+        await confirmSalesOrder(tx, salesMgr, so.id)
+        const { salesOrder: updatedSo } = await postDelivery(tx, salesMgr, {
+          salesOrderId: so.id,
+          deliveryDate: new Date(soDate.getTime() + 2 * 86400_000),
+          lines: so.items.map((it) => ({ salesOrderItemId: it.id, qty: Number(it.qty) })),
+        })
+        const invoice = await postInvoiceFromOrder(tx, salesMgr, { salesOrderId: updatedSo.id, invoiceDate: new Date(soDate.getTime() + 2 * 86400_000) })
+        await postCustomerPayment(tx, finance, {
+          customerId, method: 'BANK_TRANSFER', paymentAccountId: accBca.id,
+          amount: Number(invoice.total), paymentDate: new Date(soDate.getTime() + 5 * 86400_000),
+          allocations: [{ invoiceId: invoice.id, amount: Number(invoice.total) }],
+        })
+        console.log('  booster SO', code)
+      })
+    } catch (e) {
+      console.warn('  booster skip:', (e as Error).message.slice(0, 60))
+    }
+  }
+
   console.log('Operating expenses (jurnal manual)...')
   await prisma.$transaction(async (tx) => {
     const months = [daysAgo(165), daysAgo(135), daysAgo(105), daysAgo(75), daysAgo(45), daysAgo(15)]
     for (const d of months) {
       await postJournal(tx, finance, {
         date: d, description: 'Beban sewa gudang bulanan', sourceType: 'EXPENSE',
-        lines: [{ accountId: accIds.RENT, debit: 25000000 }, { accountId: accIds.BCA, credit: 25000000 }],
+        lines: [{ accountId: accIds.RENT, debit: 8000000 }, { accountId: accIds.BCA, credit: 8000000 }],
       })
       await postJournal(tx, finance, {
         date: d, description: 'Pembayaran gaji karyawan', sourceType: 'EXPENSE',
-        lines: [{ accountId: accIds.SALARY, debit: 48000000 }, { accountId: accIds.MANDIRI, credit: 48000000 }],
+        lines: [{ accountId: accIds.SALARY, debit: 24000000 }, { accountId: accIds.MANDIRI, credit: 24000000 }],
       })
       await postJournal(tx, finance, {
         date: d, description: 'Beban listrik, air dan telepon', sourceType: 'EXPENSE',
-        lines: [{ accountId: accIds.UTILITY, debit: 6500000 }, { accountId: accIds.CASH, credit: 6500000 }],
+        lines: [{ accountId: accIds.UTILITY, debit: 2500000 }, { accountId: accIds.CASH, credit: 2500000 }],
       })
       await postJournal(tx, finance, {
         date: d, description: 'Beban transportasi pengiriman', sourceType: 'EXPENSE',
-        lines: [{ accountId: accIds.TRANSPORT, debit: 9500000 }, { accountId: accIds.CASH, credit: 9500000 }],
+        lines: [{ accountId: accIds.TRANSPORT, debit: 4500000 }, { accountId: accIds.CASH, credit: 4500000 }],
       })
     }
   })
