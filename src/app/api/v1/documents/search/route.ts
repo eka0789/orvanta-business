@@ -1,7 +1,7 @@
 import { z } from 'zod'
 import { withTenant, ok, parseBody } from '@/server/api'
 import { requirePermission } from '@/server/auth/session'
-import { requireAiQuota } from '@/server/auth/entitlement'
+import { requireAiQuota, requireEntitlement } from '@/server/auth/entitlement'
 import { prisma } from '@/server/db'
 import { searchChunks } from '@/server/services/document-service'
 import { isAIConfigured, chatComplete, AI_SYSTEM_PROMPT, type ChatMessage } from '@/server/ai/provider'
@@ -18,6 +18,7 @@ const searchSchema = z.object({
  */
 export const POST = withTenant(async (req, ctx) => {
   requirePermission(ctx, 'documents.view')
+  await requireEntitlement(ctx.tenantId, 'documents')
   const body = await parseBody(req, searchSchema)
 
   const chunks = await searchChunks(ctx, body.query, body.topK)

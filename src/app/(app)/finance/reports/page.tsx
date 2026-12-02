@@ -6,7 +6,9 @@ import { api, qs } from '@/lib/api'
 import { formatRupiah, formatDate, cn } from '@/lib/utils'
 import { Card, CardHeader, PageHeader, ErrorState, EmptyState, StatCard, Toolbar, Skeleton, Table, THead, TH, TBody, TR, TD, Input, Button } from '@/components/ui'
 import { exportCsv } from '@/lib/export-csv'
-import { CheckCircle2, XCircle, Download } from 'lucide-react'
+import { exportExcel } from '@/lib/export-excel'
+import { useToast } from '@/components/toast'
+import { CheckCircle2, XCircle, Download, FileSpreadsheet, Printer } from 'lucide-react'
 
 // ── Report registry ──
 const REPORTS = [
@@ -16,6 +18,7 @@ const REPORTS = [
   { id: 'ar-aging', label: 'Umur Piutang' },
   { id: 'ap-aging', label: 'Umur Utang' },
   { id: 'cash-flow', label: 'Arus Kas' },
+  { id: 'consolidation', label: 'Konsolidasi' },
 ] as const
 type ReportId = (typeof REPORTS)[number]['id']
 
@@ -38,12 +41,28 @@ interface PnlPayload {
   revenueRows: PnlLine[]; expenseRows: PnlLine[]
 }
 interface BsRow { code: string; name: string; type: string; balance: string }
-interface BsPayload { asOf: string; rows: BsRow[]; assets: string; liabilities: string; equity: string; checkEquity: string }
+interface BsPayload {
+  asOf: string
+  rows: BsRow[]
+  assets: string
+  liabilities: string
+  equity: string
+  currentEarnings?: string
+  totalEquity?: string
+  checkEquity: string
+}
 interface AgingBucket { key: string; label: string; min: number; max: number }
 interface ArPayload { asOf: string; grandTotal: string; buckets: AgingBucket[]; customers: { code: string; name: string; total: string; current: string; d30: string; d60: string; d90: string }[] }
 interface ApPayload { asOf: string; grandTotal: string; suppliers: { code: string; name: string; total: string }[] }
 interface CfMovement { date: string; code: string; description: string; sourceType: string; debit: string; credit: string }
 interface CfPayload { from: string; to: string; inflow: string; outflow: string; net: string; movements: CfMovement[] }
+interface ConsolidationCompanyRow { companyId: string; code: string; name: string; revenue: string; expense: string; net: string }
+interface ConsolidationPayload {
+  from: string
+  to: string
+  companies: ConsolidationCompanyRow[]
+  consolidated: { revenue: string; expense: string; net: string }
+}
 
 type ReportData =
   | { kind: 'trial-balance'; payload: TbPayload }
@@ -52,8 +71,16 @@ type ReportData =
   | { kind: 'ar-aging'; payload: ArPayload }
   | { kind: 'ap-aging'; payload: ApPayload }
   | { kind: 'cash-flow'; payload: CfPayload }
+  | { kind: 'consolidation'; payload: ConsolidationPayload }
 
 async function fetchReport(report: ReportId, dates: { asOf?: string; from?: string; to?: string }): Promise<ReportData> {
+  if (report === 'consolidation') {
+    const payload = await api<ConsolidationPayload>('/companies/consolidation', {
+      method: 'POST',
+      body: JSON.stringify({ from: dates.from, to: dates.to }),
+    })
+    return { kind: 'consolidation', payload }
+  }
   const path = `/finance/reports${qs({ report, asOf: dates.asOf, from: dates.from, to: dates.to })}`
   switch (report) {
     case 'trial-balance': return { kind: report, payload: await api<TbPayload>(path) }
@@ -124,14 +151,33 @@ function buildReportCsv(data: ReportData): { filename: string; headers: string[]
         ]),
       }
     }
+    case 'consolidation': {
+      const rows: (string | number)[][] = data.payload.companies.map((c) => [
+        c.code, c.name, Number(c.revenue), Number(c.expense), Number(c.net),
+      ])
+      rows.push([
+        'KONSOLIDASI',
+        'Total Gabungan',
+        Number(data.payload.consolidated.revenue),
+        Number(data.payload.consolidated.expense),
+        Number(data.payload.consolidated.net),
+      ])
+      return {
+        filename: 'konsolidasi',
+        headers: ['Kode Entitas', 'Nama Perusahaan', 'Pendapatan', 'Beban', 'Laba Bersih'],
+        rows,
+      }
+    }
   }
 }
 
 export default function FinanceReportsPage() {
+  const toast = useToast()
   const [report, setReport] = useState<ReportId>('trial-balance')
   const [asOf, setAsOf] = useState(() => toDateInput(new Date()))
   const [from, setFrom] = useState(() => toDateInput(new Date(new Date().getFullYear(), new Date().getMonth(), 1)))
   const [to, setTo] = useState(() => toDateInput(new Date()))
+  const [exportingExcel, setExportingExcel] = useState(false)
 
   const usesAsOf = AS_OF_REPORTS.has(report)
   const { data, isLoading, error, refetch } = useQuery({
@@ -144,6 +190,22 @@ export default function FinanceReportsPage() {
     const { filename, headers, rows } = buildReportCsv(data)
     const period = usesAsOf ? asOf : `${from}_sd_${to}`
     exportCsv(`${filename}-${period}`, headers, rows)
+  }
+
+  const handleExportExcel = async () => {
+    if (!data) return
+    setExportingExcel(true)
+    try {
+      const { filename, headers, rows } = buildReportCsv(data)
+      const period = usesAsOf ? asOf : `${from}_sd_${to}`
+      const sheetLabel = REPORTS.find((r) => r.id === report)?.label ?? filename
+      await exportExcel(`${filename}-${period}`, sheetLabel, headers, rows)
+      toast.success('Ekspor Excel berhasil')
+    } catch (e) {
+      toast.error('Ekspor Excel gagal', e instanceof Error ? e.message : 'Terjadi kesalahan')
+    } finally {
+      setExportingExcel(false)
+    }
   }
 
   return (
@@ -187,9 +249,17 @@ export default function FinanceReportsPage() {
                 </div>
               </>
             )}
-            <Button variant="outline" onClick={handleExport} disabled={!data || isLoading}>
-              <Download className="h-4 w-4" /> Ekspor CSV
-            </Button>
+            <div className="no-print flex flex-wrap gap-2">
+              <Button variant="outline" onClick={handleExport} disabled={!data || isLoading}>
+                <Download className="h-4 w-4" /> Ekspor CSV
+              </Button>
+              <Button variant="outline" onClick={() => void handleExportExcel()} disabled={!data || isLoading} loading={exportingExcel}>
+                <FileSpreadsheet className="h-4 w-4" /> Ekspor Excel
+              </Button>
+              <Button variant="outline" onClick={() => window.print()} disabled={!data || isLoading}>
+                <Printer className="h-4 w-4" /> Cetak / PDF
+              </Button>
+            </div>
           </div>
         </Toolbar>
 
@@ -203,6 +273,7 @@ export default function FinanceReportsPage() {
         {data?.kind === 'ar-aging' && <ArAgingView data={data.payload} />}
         {data?.kind === 'ap-aging' && <ApAgingView data={data.payload} />}
         {data?.kind === 'cash-flow' && <CashFlowView data={data.payload} />}
+        {data?.kind === 'consolidation' && <ConsolidationView data={data.payload} />}
       </Card>
     </div>
   )
@@ -318,12 +389,15 @@ const BS_GROUPS = [
 ] as const
 
 function BalanceSheetView({ data }: { data: BsPayload }) {
+  const effectiveEquity = data.totalEquity ?? data.equity
+  const currentEarningsNum = Number(data.currentEarnings ?? 0)
   return (
     <div className="space-y-5 p-4">
-      <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-4">
         <StatCard label="Total Aset" value={formatRupiah(data.assets)} />
         <StatCard label="Total Liabilitas" value={formatRupiah(data.liabilities)} />
-        <StatCard label="Total Ekuitas" value={formatRupiah(data.equity)} />
+        <StatCard label="Laba Periode Berjalan" value={formatRupiah(currentEarningsNum)} />
+        <StatCard label="Total Ekuitas" value={formatRupiah(effectiveEquity)} />
       </div>
       <div className="flex items-center gap-2 text-sm">
         {isZero(data.checkEquity) ? (
@@ -343,7 +417,7 @@ function BalanceSheetView({ data }: { data: BsPayload }) {
           <TBody>
             {BS_GROUPS.map((g) => {
               const rows = data.rows.filter((r) => r.type === g.type)
-              const subtotal = rows.reduce((a, r) => a + Number(r.balance), 0)
+              const subtotal = rows.reduce((a, r) => a + Number(r.balance), 0) + (g.type === 'EQUITY' ? Number(data.currentEarnings ?? 0) : 0)
               return [
                 <TR key={g.type} className="bg-slate-50 dark:bg-slate-800/50">
                   <TD colSpan={2} className="font-semibold text-slate-900 dark:text-slate-100">{g.label}</TD>
@@ -356,10 +430,67 @@ function BalanceSheetView({ data }: { data: BsPayload }) {
                     <TD className="text-right tabular-nums">{formatRupiah(r.balance)}</TD>
                   </TR>
                 )),
+                ...(g.type === 'EQUITY' ? [<BalanceSheetRowExtras key="RE-YTD" currentEarnings={data.currentEarnings} />] : []),
               ]
             })}
           </TBody>
         </Table>
+      </Card>
+    </div>
+  )
+}
+
+function BalanceSheetRowExtras({ currentEarnings }: { currentEarnings?: string }) {
+  if (currentEarnings === undefined || Math.abs(Number(currentEarnings)) < 0.005) return null
+  return (
+    <TR className="bg-indigo-50/40 dark:bg-indigo-950/30">
+      <TD className="font-medium text-indigo-700 dark:text-indigo-300">RE-YTD</TD>
+      <TD className="text-indigo-700 dark:text-indigo-300">Laba/Rugi Periode Berjalan (Unclosed)</TD>
+      <TD className="text-right tabular-nums font-medium text-indigo-700 dark:text-indigo-300">
+        {formatRupiah(currentEarnings)}
+      </TD>
+    </TR>
+  )
+}
+
+function ConsolidationView({ data }: { data: ConsolidationPayload }) {
+  return (
+    <div className="space-y-5 p-4">
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+        <StatCard label="Pendapatan Konsolidasi" value={formatRupiah(data.consolidated.revenue)} />
+        <StatCard label="Beban Konsolidasi" value={formatRupiah(data.consolidated.expense)} />
+        <StatCard
+          label="Laba Bersih Konsolidasi"
+          value={formatRupiah(data.consolidated.net)}
+        />
+      </div>
+      <Card>
+        <CardHeader title="Rincian Per Perusahaan" subtitle={`Periode ${formatDate(data.from)} — ${formatDate(data.to)}`} />
+        {data.companies.length === 0 ? (
+          <EmptyState title="Belum ada perusahaan" description="Tambahkan entitas perusahaan untuk melihat konsolidasi." />
+        ) : (
+          <Table>
+            <THead>
+              <TR>
+                <TH>Kode</TH><TH>Nama Entitas</TH>
+                <TH className="text-right">Pendapatan</TH><TH className="text-right">Beban</TH><TH className="text-right">Laba Bersih</TH>
+              </TR>
+            </THead>
+            <TBody>
+              {data.companies.map((c) => (
+                <TR key={c.companyId}>
+                  <TD className="font-medium text-slate-900 dark:text-slate-100">{c.code}</TD>
+                  <TD>{c.name}</TD>
+                  <TD className="text-right tabular-nums">{formatRupiah(c.revenue)}</TD>
+                  <TD className="text-right tabular-nums">{formatRupiah(c.expense)}</TD>
+                  <TD className={cn('text-right tabular-nums font-semibold', Number(c.net) >= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400')}>
+                    {formatRupiah(c.net)}
+                  </TD>
+                </TR>
+              ))}
+            </TBody>
+          </Table>
+        )}
       </Card>
     </div>
   )

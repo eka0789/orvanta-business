@@ -33,7 +33,7 @@ beforeAll(async () => {
 describe('Auth & Entitlement regressions', () => {
   it('separates MFA challenge audience from session audience and enforces production secret', async () => {
     const challenge = await createMfaChallenge(fx.tenantA.userId)
-    await expect(verifyMfaChallenge(challenge)).resolves.toBe(fx.tenantA.userId)
+    await expect(verifyMfaChallenge(challenge)).resolves.toEqual({ uid: fx.tenantA.userId, tid: undefined })
     await expect(
       jwtVerify(challenge, getJwtSecret(), { audience: 'businessos:session', algorithms: ['HS256'] }),
     ).rejects.toThrow()

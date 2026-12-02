@@ -5,9 +5,10 @@ import { useQuery } from '@tanstack/react-query'
 import { api, qs, type Pagination as ApiPagination } from '@/lib/api'
 import { cn, formatRupiah, formatDate } from '@/lib/utils'
 import { exportCsv } from '@/lib/export-csv'
+import { exportExcel } from '@/lib/export-excel'
 import { useToast } from '@/components/toast'
 import { Button, Card, PageHeader, ErrorState, EmptyState, Table, THead, TH, TBody, TR, TD, Badge, Input, Select, Toolbar, Pagination, TableSkeleton, statusLabel } from '@/components/ui'
-import { Search, Download } from 'lucide-react'
+import { Search, Download, FileSpreadsheet } from 'lucide-react'
 
 interface SalesInvoiceRow {
   id: string; code: string; invoiceDate: string; dueDate: string; status: string
@@ -37,27 +38,48 @@ export default function SalesInvoicesPage() {
   const todayStart = new Date()
   todayStart.setHours(0, 0, 0, 0)
 
+  const [exportingExcel, setExportingExcel] = useState(false)
+
+  const buildInvoiceExportRows = () => ({
+    headers: ['Kode', 'Tanggal', 'Jatuh Tempo', 'Pelanggan', 'SO', 'Total', 'Dibayar', 'Outstanding', 'Status'],
+    rows: (data?.items ?? []).map((inv) => [
+      inv.code,
+      formatDate(inv.invoiceDate),
+      formatDate(inv.dueDate),
+      `${inv.customer.name} (${inv.customer.code})`,
+      inv.salesOrder?.code ?? '',
+      Number(inv.total),
+      Number(inv.paidAmount),
+      Math.max(0, Number(inv.total) - Number(inv.paidAmount)),
+      statusLabel(inv.status),
+    ]),
+  })
+
   const exportCurrentPage = () => {
     if (!data || data.items.length === 0) {
       toast.info('Tidak ada data', 'Tidak ada faktur pada tampilan ini untuk diekspor.')
       return
     }
-    exportCsv(
-      'sales-invoices',
-      ['Kode', 'Tanggal', 'Jatuh Tempo', 'Pelanggan', 'SO', 'Total', 'Dibayar', 'Outstanding', 'Status'],
-      data.items.map((inv) => [
-        inv.code,
-        formatDate(inv.invoiceDate),
-        formatDate(inv.dueDate),
-        `${inv.customer.name} (${inv.customer.code})`,
-        inv.salesOrder?.code ?? '',
-        Number(inv.total),
-        Number(inv.paidAmount),
-        Math.max(0, Number(inv.total) - Number(inv.paidAmount)),
-        statusLabel(inv.status),
-      ]),
-    )
+    const { headers, rows } = buildInvoiceExportRows()
+    exportCsv('sales-invoices', headers, rows)
     toast.success('Ekspor CSV berhasil', `${data.items.length} faktur pada halaman ini diekspor.`)
+  }
+
+  const exportCurrentExcel = async () => {
+    if (!data || data.items.length === 0) {
+      toast.info('Tidak ada data', 'Tidak ada faktur pada tampilan ini untuk diekspor.')
+      return
+    }
+    setExportingExcel(true)
+    try {
+      const { headers, rows } = buildInvoiceExportRows()
+      await exportExcel('sales-invoices', 'Faktur Penjualan', headers, rows)
+      toast.success('Ekspor Excel berhasil', `${data.items.length} faktur pada halaman ini diekspor.`)
+    } catch (e) {
+      toast.error('Ekspor Excel gagal', e instanceof Error ? e.message : 'Terjadi kesalahan')
+    } finally {
+      setExportingExcel(false)
+    }
   }
 
   const tableHead = (
@@ -76,9 +98,14 @@ export default function SalesInvoicesPage() {
         title="Sales Invoices"
         description="Faktur penjualan dan status pembayaran pelanggan"
         action={(
-          <Button variant="outline" onClick={exportCurrentPage}>
-            <Download className="h-4 w-4" /> Ekspor CSV
-          </Button>
+          <div className="no-print flex flex-wrap gap-2">
+            <Button variant="outline" onClick={exportCurrentPage}>
+              <Download className="h-4 w-4" /> Ekspor CSV
+            </Button>
+            <Button variant="outline" onClick={() => void exportCurrentExcel()} loading={exportingExcel}>
+              <FileSpreadsheet className="h-4 w-4" /> Ekspor Excel
+            </Button>
+          </div>
         )}
       />
       <Card>

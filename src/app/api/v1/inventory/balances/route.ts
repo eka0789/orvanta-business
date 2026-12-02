@@ -2,6 +2,7 @@ import { z } from 'zod'
 import { Prisma } from '@prisma/client'
 import { withTenant, ok, parseQuery } from '@/server/api'
 import { requirePermission } from '@/server/auth/session'
+import { warehouseBranchWhere } from '@/server/auth/branch-scope'
 import { prisma } from '@/server/db'
 
 const listQuery = z.object({
@@ -16,6 +17,7 @@ export const GET = withTenant(async (req, ctx) => {
   const q = parseQuery(req, listQuery)
   const where: Prisma.StockBalanceWhereInput = {
     tenantId: ctx.tenantId,
+    ...warehouseBranchWhere(ctx),
     ...(q.warehouseId ? { warehouseId: q.warehouseId } : {}),
     ...(q.search ? { product: { OR: [{ code: { contains: q.search } }, { name: { contains: q.search } }] } } : {}),
   }

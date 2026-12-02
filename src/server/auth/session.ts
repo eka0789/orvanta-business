@@ -28,9 +28,9 @@ export function getJwtSecret(): Uint8Array {
 }
 
 export interface SessionPayload {
-  uid: string   // User.id
-  tid: string   // Tenant.id
-  tuid: string  // TenantUser.id
+  uid: string         // User.id
+  tid?: string | null // Tenant.id (null for platform admin without tenant)
+  tuid?: string | null // TenantUser.id
 }
 
 export interface TenantContext {
@@ -51,7 +51,15 @@ export function hashToken(token: string): string {
 }
 
 export async function createSession(payload: SessionPayload, meta?: { ip?: string; device?: string }): Promise<string> {
-  const token = await new SignJWT({ ...payload, kind: 'session', jti: randomBytes(12).toString('hex') })
+  const jwtBody: Record<string, unknown> = {
+    uid: payload.uid,
+    kind: 'session',
+    jti: randomBytes(12).toString('hex'),
+  }
+  if (payload.tid) jwtBody.tid = payload.tid
+  if (payload.tuid) jwtBody.tuid = payload.tuid
+
+  const token = await new SignJWT(jwtBody)
     .setProtectedHeader({ alg: 'HS256' })
     .setAudience(SESSION_AUDIENCE)
     .setIssuedAt()
@@ -61,7 +69,7 @@ export async function createSession(payload: SessionPayload, meta?: { ip?: strin
   await prisma.userSession.create({
     data: {
       userId: payload.uid,
-      tenantId: payload.tid,
+      tenantId: payload.tid ?? null,
       tokenHash: hashToken(token),
       ip: meta?.ip,
       device: meta?.device,
@@ -71,8 +79,14 @@ export async function createSession(payload: SessionPayload, meta?: { ip?: strin
   return token
 }
 
-export async function createMfaChallenge(userId: string): Promise<string> {
-  return new SignJWT({ uid: userId, kind: 'mfa', jti: randomBytes(8).toString('hex') })
+export async function createMfaChallenge(userId: string, tenantId?: string): Promise<string> {
+  const jwtBody: Record<string, unknown> = {
+    uid: userId,
+    kind: 'mfa',
+    jti: randomBytes(8).toString('hex'),
+  }
+  if (tenantId) jwtBody.tid = tenantId
+  return new SignJWT(jwtBody)
     .setProtectedHeader({ alg: 'HS256' })
     .setAudience(MFA_AUDIENCE)
     .setIssuedAt()
@@ -80,7 +94,7 @@ export async function createMfaChallenge(userId: string): Promise<string> {
     .sign(getJwtSecret())
 }
 
-export async function verifyMfaChallenge(token: string): Promise<string> {
+export async function verifyMfaChallenge(token: string): Promise<{ uid: string; tid?: string }> {
   const { payload } = await jwtVerify(token, getJwtSecret(), {
     audience: MFA_AUDIENCE,
     algorithms: ['HS256'],
@@ -88,7 +102,10 @@ export async function verifyMfaChallenge(token: string): Promise<string> {
   if (payload.kind !== 'mfa' || typeof payload.uid !== 'string' || !payload.uid) {
     throw new Error('Invalid MFA challenge token')
   }
-  return payload.uid
+  return {
+    uid: payload.uid,
+    tid: typeof payload.tid === 'string' && payload.tid ? payload.tid : undefined,
+  }
 }
 
 export async function setSessionCookie(token: string) {
@@ -130,6 +147,7 @@ async function verifySessionRow() {
       uid: payload.uid as string,
       tid: payload.tid as string | undefined,
       tuid: payload.tuid as string | undefined,
+      token,
       row,
     }
   } catch {
@@ -137,7 +155,7 @@ async function verifySessionRow() {
   }
 }
 
-async function readToken(): Promise<SessionPayload | null> {
+async function readToken(): Promise<{ uid: string; tid: string; tuid: string } | null> {
   const verified = await verifySessionRow()
   if (!verified || !verified.tid || !verified.tuid) return null
   return { uid: verified.uid, tid: verified.tid, tuid: verified.tuid }
@@ -219,9 +237,13 @@ export async function revokeTenantUserSessions(userId: string, tenantId: string)
   })
 }
 
-export async function revokeAllUserSessions(userId: string) {
+export async function revokeAllUserSessions(userId: string, exceptToken?: string) {
   await prisma.userSession.updateMany({
-    where: { userId, revokedAt: null },
+    where: {
+      userId,
+      revokedAt: null,
+      ...(exceptToken ? { tokenHash: { not: hashToken(exceptToken) } } : {}),
+    },
     data: { revokedAt: new Date() },
   })
 }

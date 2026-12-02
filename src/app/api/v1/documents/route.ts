@@ -41,6 +41,7 @@ const createSchema = z.object({
 /** Tambah dokumen + indeks chunk (RAG lokal) dalam satu transaksi. */
 export const POST = withTenant(async (req, ctx) => {
   requirePermission(ctx, 'documents.manage')
+  await requireEntitlement(ctx.tenantId, 'documents')
   const body = await parseBody(req, createSchema)
   try {
     const doc = await prisma.$transaction((tx) => ingestDocument(tx, ctx, body))
@@ -55,6 +56,7 @@ export const POST = withTenant(async (req, ctx) => {
 /** Hapus dokumen beserta chunk-nya (cascade). */
 export const DELETE = withTenant(async (req, ctx) => {
   requirePermission(ctx, 'documents.manage')
+  await requireEntitlement(ctx.tenantId, 'documents')
   const idSchema = z.object({ id: z.string().min(1) })
   const q = parseQuery(req, idSchema)
   const existing = await prisma.knowledgeDocument.findFirst({

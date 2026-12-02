@@ -45,6 +45,7 @@ const createSchema = z.object({
 
 export const POST = withTenant(async (req, ctx) => {
   requirePermission(ctx, 'hr.manage')
+  await requireEntitlement(ctx.tenantId, 'hr')
   const body = await parseBody(req, createSchema)
   const exists = await prisma.employee.findUnique({ where: { tenantId_code: { tenantId: ctx.tenantId, code: body.code } } })
   if (exists) return fail('CONFLICT', 'Employee code already exists', 409)
@@ -73,6 +74,7 @@ const patchSchema = z.object({
 
 export const PATCH = withTenant(async (req, ctx) => {
   requirePermission(ctx, 'hr.manage')
+  await requireEntitlement(ctx.tenantId, 'hr')
   const body = await parseBody(req, patchSchema)
   const employee = await prisma.employee.findFirst({ where: { id: body.id, tenantId: ctx.tenantId } })
   if (!employee) return fail('NOT_FOUND', 'Employee not found', 404)

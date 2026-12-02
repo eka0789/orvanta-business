@@ -174,6 +174,15 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   }
 
   const initials = (session?.user.name ?? '?').split(' ').map((w) => w[0]).slice(0, 2).join('').toUpperCase()
+  const tenants = session?.tenants ?? []
+
+  async function onSwitchTenant(tenantId: string) {
+    if (!tenantId || tenantId === session?.tenant?.id) return
+    await api('/auth/switch-tenant', { method: 'POST', body: JSON.stringify({ tenantId }) })
+    queryClient.clear()
+    router.push('/')
+    router.refresh()
+  }
 
   return (
     <div className="flex min-h-screen">
@@ -241,7 +250,19 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             </button>
             <div className="hidden items-center gap-2 text-sm text-slate-500 sm:flex dark:text-slate-400">
               <Building2 className="h-4 w-4" />
-              <span className="font-medium text-slate-700 dark:text-slate-200">{session?.company?.legalName ?? session?.tenant?.name}</span>
+              <span className="font-medium text-slate-700 dark:text-slate-200">{session?.company?.legalName ?? session?.tenant?.name ?? 'Platform Console'}</span>
+              {tenants.length > 1 && session?.tenant?.id && (
+                <select
+                  aria-label="Ganti Tenant"
+                  value={session.tenant.id}
+                  onChange={(e) => onSwitchTenant(e.target.value)}
+                  className="ml-2 rounded-md border border-slate-200 bg-white px-2 py-1 text-xs text-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+                >
+                  {tenants.map((t) => (
+                    <option key={t.id} value={t.id}>{t.name}</option>
+                  ))}
+                </select>
+              )}
             </div>
           </div>
           <div className="flex items-center gap-2">

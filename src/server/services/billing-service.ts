@@ -1,16 +1,16 @@
+import { createHash, timingSafeEqual } from 'crypto'
 import { prisma } from '@/server/db'
 import { D } from '@/server/domain/enums'
 import { BusinessError } from '@/server/errors'
 
 /**
- * SaaS billing — provider abstraction (ADR): 'MANUAL' transfer (konfirmasi admin),
- * gateway nyata nanti tinggal tambah implementasi. Tidak ada hardcoded credential.
+ * SaaS billing — provider abstraction:
+ *  - MANUAL: transfer bank manual (konfirmasi platform admin)
+ *  - GATEWAY (Midtrans): signature-verified webhook confirmation
  */
 export interface BillingProvider {
   name: string
-  /** buat instruksi pembayaran; return payment reference/instruksi untuk tenant */
   createPayment(invoiceId: string, amount: string): Promise<{ reference: string; instructions: string }>
-  /** verifikasi pembayaran (gateway: webhook; MANUAL: konfirmasi platform admin) */
   confirmPayment(invoiceId: string, reference?: string): Promise<{ paid: boolean }>
 }
 
@@ -23,12 +23,41 @@ class ManualTransferProvider implements BillingProvider {
     }
   }
   async confirmPayment() {
-    return { paid: true } // hanya dipanggil dari platform admin
+    return { paid: true }
   }
+}
+
+class MidtransGatewayProvider implements BillingProvider {
+  name = 'GATEWAY'
+  async createPayment(invoiceId: string, amount: string) {
+    return {
+      reference: `ORV-${invoiceId.slice(-12).toUpperCase()}`,
+      instructions: `Selesaikan pembayaran Rp ${new Intl.NumberFormat('id-ID').format(Math.round(Number(amount)))} melalui Payment Gateway dengan referensi ORV-${invoiceId.slice(-12).toUpperCase()}.`,
+    }
+  }
+  async confirmPayment() {
+    return { paid: true }
+  }
+}
+
+export function verifyMidtransSignature(
+  orderId: string,
+  statusCode: string,
+  grossAmount: string,
+  serverKey: string,
+  signatureKey: string,
+): boolean {
+  if (!serverKey || !signatureKey) return false
+  const expected = createHash('sha512').update(`${orderId}${statusCode}${grossAmount}${serverKey}`).digest('hex')
+  const a = Buffer.from(expected, 'utf8')
+  const b = Buffer.from(signatureKey.toLowerCase(), 'utf8')
+  if (a.length !== b.length) return false
+  return timingSafeEqual(a, b)
 }
 
 const providers: Record<string, BillingProvider> = {
   MANUAL: new ManualTransferProvider(),
+  GATEWAY: new MidtransGatewayProvider(),
 }
 
 export function getBillingProvider(name = 'MANUAL'): BillingProvider {
@@ -36,7 +65,7 @@ export function getBillingProvider(name = 'MANUAL'): BillingProvider {
 }
 
 /** Tenant upgrade/downgrade: buat PlatformInvoice PENDING secara atomik dalam transaksi. */
-export async function changePlan(tenantId: string, planCode: string) {
+export async function changePlan(tenantId: string, planCode: string, providerName: 'MANUAL' | 'GATEWAY' = 'MANUAL') {
   return prisma.$transaction(async (tx) => {
     const plan = await tx.subscriptionPlan.findUnique({ where: { code: planCode } })
     if (!plan || !plan.isActive) throw new BusinessError('NOT_FOUND', 'Plan tidak ditemukan')
@@ -51,10 +80,10 @@ export async function changePlan(tenantId: string, planCode: string) {
     const invoice = await tx.platformInvoice.create({
       data: {
         tenantId, planId: plan.id, periodStart, periodEnd,
-        amount: D(plan.priceMonthly), status: 'PENDING', provider: 'MANUAL',
+        amount: D(plan.priceMonthly), status: 'PENDING', provider: providerName,
       },
     })
-    const provider = getBillingProvider('MANUAL')
+    const provider = getBillingProvider(providerName)
     const payment = await provider.createPayment(invoice.id, D(plan.priceMonthly).toFixed(2))
     const updated = await tx.platformInvoice.update({
       where: { id: invoice.id },
@@ -64,7 +93,7 @@ export async function changePlan(tenantId: string, planCode: string) {
   })
 }
 
-/** Konfirmasi pembayaran (platform admin): tandai PAID + aktifkan/extend subscription secara atomik. */
+/** Konfirmasi pembayaran (platform admin atau webhook gateway): tandai PAID + aktifkan/extend subscription secara atomik. */
 export async function confirmPlatformPayment(invoiceId: string) {
   return prisma.$transaction(async (tx) => {
     const invoice = await tx.platformInvoice.findUnique({ where: { id: invoiceId }, include: { plan: true } })

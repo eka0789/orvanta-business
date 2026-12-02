@@ -7,6 +7,7 @@ services:
         NEXT_PUBLIC_DEMO_MODE: ${NEXT_PUBLIC_DEMO_MODE:-false}
     environment:
       DATABASE_URL: postgresql://businessos:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}@postgres:5432/businessos?schema=public
+      REDIS_URL: redis://redis:6379
       AUTH_SECRET: ${AUTH_SECRET:?set AUTH_SECRET}
       APP_URL: ${APP_URL:-http://localhost}
       NEXT_PUBLIC_DEMO_MODE: ${NEXT_PUBLIC_DEMO_MODE:-false}

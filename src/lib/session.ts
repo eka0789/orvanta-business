@@ -5,13 +5,14 @@ import { api } from './api'
 
 export interface SessionInfo {
   isPlatformAdmin?: boolean
-  user: { id: string; name: string; email: string }
+  user: { id: string; name: string; email: string; mfaEnabled?: boolean }
   roles: string[]
   roleNames: string[]
   permissions: string[]
-  tenant: { id: string; name: string; valuationMethod?: string; aiEnabled?: boolean }
-  company: { legalName: string; brandName?: string | null; city?: string | null } | null
+  tenant: { id: string; name: string; valuationMethod?: string; aiEnabled?: boolean; baseCurrency?: string } | null
+  company: { legalName: string; brandName?: string | null; city?: string | null; taxId?: string | null; address?: string | null; province?: string | null; country?: string | null; phone?: string | null; email?: string | null; taxRatePercent?: string | number | null } | null
   branches: { id: string; code: string; name: string; isCentral: boolean }[]
+  tenants?: { id: string; name: string; slug: string }[]
 }
 
 export function useSession() {

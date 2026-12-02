@@ -29,10 +29,22 @@ const PROTECTED_PREFIXES = [
   '/suppliers',
 ]
 
-export function middleware(req: NextRequest) {
-  const { pathname } = req.nextUrl
+const CSP = [
+  "default-src 'self'",
+  "script-src 'self' 'unsafe-inline' 'unsafe-eval'",
+  "style-src 'self' 'unsafe-inline'",
+  "img-src 'self' data: blob:",
+  "font-src 'self' data:",
+  "connect-src 'self'",
+  "frame-ancestors 'none'",
+  "base-uri 'self'",
+  "form-action 'self'",
+].join('; ')
 
-  if (pathname === '/login' && req.cookies.has('businessos_session')) {
+export function middleware(req: NextRequest) {
+  const { pathname, searchParams } = req.nextUrl
+
+  if (pathname === '/login' && req.cookies.has('businessos_session') && searchParams.get('expired') !== '1') {
     return NextResponse.redirect(new URL('/', req.url))
   }
 
@@ -47,6 +59,10 @@ export function middleware(req: NextRequest) {
   res.headers.set('X-Content-Type-Options', 'nosniff')
   res.headers.set('Referrer-Policy', 'strict-origin-when-cross-origin')
   res.headers.set('Permissions-Policy', 'camera=(), microphone=(), geolocation=()')
+  res.headers.set('Content-Security-Policy', CSP)
+  if (req.nextUrl.protocol === 'https:') {
+    res.headers.set('Strict-Transport-Security', 'max-age=31536000; includeSubDomains')
+  }
   return res
 }
 

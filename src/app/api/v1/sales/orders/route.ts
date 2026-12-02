@@ -2,6 +2,7 @@ import { z } from 'zod'
 import { Prisma } from '@prisma/client'
 import { withTenant, ok, parseBody, parseQuery, audit } from '@/server/api'
 import { requirePermission } from '@/server/auth/session'
+import { assertBranchAccess, warehouseBranchWhere } from '@/server/auth/branch-scope'
 import { prisma } from '@/server/db'
 import { requireEntitlement } from '@/server/auth/entitlement'
 import { nextDocNumber } from '@/server/services/numbering'
@@ -23,6 +24,7 @@ export const GET = withTenant(async (req, ctx) => {
   const q = parseQuery(req, listQuery)
   const where: Prisma.SalesOrderWhereInput = {
     tenantId: ctx.tenantId,
+    ...warehouseBranchWhere(ctx),
     ...(q.status ? { status: q.status } : {}),
     ...(q.customerId ? { customerId: q.customerId } : {}),
     ...(q.search ? { OR: [{ code: { contains: q.search } }, { customer: { name: { contains: q.search } } }] } : {}),
@@ -69,6 +71,7 @@ export const POST = withTenant(async (req, ctx) => {
     ])
     if (!customer) throw new BusinessError('NOT_FOUND', 'Customer not found')
     if (!warehouse) throw new BusinessError('NOT_FOUND', 'Warehouse not found')
+    assertBranchAccess(ctx, warehouse.branchId)
     if (validProducts.length !== uniqueProductIds.length) {
       throw new BusinessError('NOT_FOUND', 'One or more products not found in this tenant')
     }

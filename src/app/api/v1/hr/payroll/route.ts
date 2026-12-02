@@ -24,6 +24,7 @@ const createSchema = z.object({ year: z.number().int().min(2000).max(2100), mont
 /** Generate payslips (idempotent per bulan). */
 export const POST = withTenant(async (req, ctx) => {
   requirePermission(ctx, 'hr.manage')
+  await requireEntitlement(ctx.tenantId, 'hr')
   const body = await parseBody(req, createSchema)
   const period = await prisma.$transaction(async (tx) => generatePayroll(tx, ctx, body.year, body.month))
   await audit(ctx, 'GENERATE', 'PayrollPeriod', period.id, { year: body.year, month: body.month })
@@ -35,6 +36,7 @@ const postSchema = z.object({ periodId: z.string(), paymentAccountId: z.string()
 /** Posting payroll → jurnal gaji. */
 export const PUT = withTenant(async (req, ctx) => {
   requirePermission(ctx, 'hr.manage')
+  await requireEntitlement(ctx.tenantId, 'hr')
   const body = await parseBody(req, postSchema)
   const posted = await prisma.$transaction(async (tx) => postPayroll(tx, ctx, body.periodId, body.paymentAccountId))
   await audit(ctx, 'POST', 'PayrollPeriod', posted.id, { totalNet: String(posted.totalNet) })

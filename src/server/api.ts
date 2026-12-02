@@ -1,15 +1,23 @@
 import { NextRequest, NextResponse } from 'next/server'
+import { randomUUID } from 'crypto'
 import { ZodError, ZodSchema } from 'zod'
 import { BusinessError } from '@/server/errors'
 import { getTenantContext, type TenantContext } from '@/server/auth/session'
 import { prisma } from '@/server/db'
+import { checkRateLimit, checkRateLimitDistributed } from '@/server/rate-limit'
+import { logError } from '@/server/logger'
 
 export function ok<T>(data: T, status = 200) {
   return NextResponse.json({ ok: true, data }, { status })
 }
 
 export function fail(code: string, message: string, status: number, details?: unknown) {
-  return NextResponse.json({ ok: false, error: { code, message, details } }, { status })
+  const res = NextResponse.json({ ok: false, error: { code, message, details } }, { status })
+  if (status === 429 && details && typeof details === 'object' && 'retryAfterSec' in details) {
+    const sec = Number((details as { retryAfterSec?: unknown }).retryAfterSec)
+    if (Number.isFinite(sec) && sec > 0) res.headers.set('Retry-After', String(sec))
+  }
+  return res
 }
 
 function statusFor(code: string): number {
@@ -30,28 +38,44 @@ function statusFor(code: string): number {
   }
 }
 
-/** Authenticated+tenant-scoped route wrapper. Handler receives resolved ctx. */
+/** Authenticated+tenant-scoped route wrapper with Request-ID + structured error logging. */
 export function withTenant(
   handler: (req: NextRequest, ctx: TenantContext, params: Record<string, string>) => Promise<NextResponse>,
 ) {
   return async (req: NextRequest, route: { params: Promise<Record<string, string>> }) => {
+    const requestId = req.headers.get('x-request-id') ?? randomUUID()
+    let auth: TenantContext | null = null
     try {
-      const auth = await getTenantContext()
-      if (!auth) return fail('UNAUTHORIZED', 'Authentication required', 401)
+      auth = await getTenantContext()
+      if (!auth) {
+        const res = fail('UNAUTHORIZED', 'Authentication required', 401)
+        res.headers.set('X-Request-Id', requestId)
+        return res
+      }
       const params = await route.params
-      return await handler(req, auth, params)
+      const res = await handler(req, auth, params)
+      res.headers.set('X-Request-Id', requestId)
+      return res
     } catch (e) {
-      return renderError(e)
+      const res = renderError(e, {
+        requestId,
+        tenantId: auth?.tenantId,
+        userId: auth?.userId,
+        path: req.nextUrl?.pathname,
+        method: req.method,
+      })
+      res.headers.set('X-Request-Id', requestId)
+      return res
     }
   }
 }
 
-export function renderError(e: unknown) {
+export function renderError(e: unknown, logCtx?: { requestId?: string; tenantId?: string; userId?: string; path?: string; method?: string }) {
   if (e instanceof BusinessError) return fail(e.code, e.message, statusFor(e.code), e.details)
   if (e instanceof ZodError) {
     return fail('VALIDATION_ERROR', 'Validation failed', 422, e.issues.map((i) => ({ path: i.path.join('.'), message: i.message })))
   }
-  console.error('[api] internal error:', e)
+  logError('Unhandled API error', e, logCtx)
   return fail('INTERNAL', 'Internal server error', 500)
 }
 
@@ -119,25 +143,18 @@ export async function withIdempotency<T>(
   }
 }
 
-// ── in-memory rate limiter with periodic expired-bucket cleanup ──
-const buckets = new Map<string, { count: number; resetAt: number }>()
-let lastCleanupAt = Date.now()
-
 export function rateLimit(identifier: string, limit: number, windowMs: number) {
-  const now = Date.now()
-  if (buckets.size > 500 || now - lastCleanupAt > 60_000) {
-    lastCleanupAt = now
-    for (const [k, v] of buckets) {
-      if (v.resetAt < now) buckets.delete(k)
-    }
+  const res = checkRateLimit(identifier, limit, windowMs)
+  if (!res.allowed) {
+    throw new BusinessError('RATE_LIMITED', 'Too many requests, slow down', { retryAfterSec: res.retryAfterSec })
   }
-  const b = buckets.get(identifier)
-  if (!b || b.resetAt < now) {
-    buckets.set(identifier, { count: 1, resetAt: now + windowMs })
-    return
+}
+
+export async function rateLimitDistributed(identifier: string, limit: number, windowMs: number) {
+  const res = await checkRateLimitDistributed(identifier, limit, windowMs)
+  if (!res.allowed) {
+    throw new BusinessError('RATE_LIMITED', 'Too many requests, slow down', { retryAfterSec: res.retryAfterSec })
   }
-  b.count += 1
-  if (b.count > limit) throw new BusinessError('RATE_LIMITED', 'Too many requests, slow down')
 }
 
 export async function audit(ctx: TenantContext | null, action: string, entity?: string, entityId?: string, diff?: unknown) {

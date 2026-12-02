@@ -2,6 +2,7 @@ import { z } from 'zod'
 import { withTenant, ok, parseBody, audit } from '@/server/api'
 import { requirePermission } from '@/server/auth/session'
 import { prisma } from '@/server/db'
+import { postClosingEntry } from '@/server/services/finance-service'
 import { BusinessError } from '@/server/errors'
 
 /** Daftar periode fiskal (desc) + jumlah jurnal per periode. */
@@ -21,15 +22,35 @@ export const GET = withTenant(async (_req, ctx) => {
   })
 })
 
-const putSchema = z.object({
-  year: z.number().int().min(2000).max(2100),
-  month: z.number().int().min(1).max(12),
-  action: z.union([z.literal('close'), z.literal('reopen')]),
-})
+const putSchema = z.discriminatedUnion('action', [
+  z.object({
+    year: z.number().int().min(2000).max(2100),
+    month: z.number().int().min(1).max(12),
+    action: z.literal('close'),
+  }),
+  z.object({
+    year: z.number().int().min(2000).max(2100),
+    month: z.number().int().min(1).max(12),
+    action: z.literal('reopen'),
+  }),
+  z.object({
+    year: z.number().int().min(2000).max(2100),
+    action: z.literal('close_year'),
+    retainedEarningsAccountId: z.string().min(1),
+  }),
+])
 
-/** Tutup periode (butuh tidak ada jurnal non-POSTED/REVERSED) atau buka kembali. */
+/** Tutup periode, buka kembali, atau posting closing journal akhir tahun fiskal. */
 export const PUT = withTenant(async (req, ctx) => {
   const body = await parseBody(req, putSchema)
+
+  if (body.action === 'close_year') {
+    requirePermission(ctx, 'finance.journal.post')
+    const entry = await prisma.$transaction((tx) => postClosingEntry(tx, ctx, body.year, body.retainedEarningsAccountId))
+    await audit(ctx, 'CLOSING_ENTRY', 'JournalEntry', entry.id, { year: body.year, code: entry.code })
+    return ok({ closingEntry: entry }, 201)
+  }
+
   const period = await prisma.fiscalPeriod.findFirst({
     where: { tenantId: ctx.tenantId, year: body.year, month: body.month },
   })

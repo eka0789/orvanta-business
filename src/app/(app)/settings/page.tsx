@@ -1,17 +1,19 @@
 'use client'
 
-import { useState } from 'react'
+import { useState, type ReactNode } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { api } from '@/lib/api'
+import { api, qs, type Pagination as ApiPagination } from '@/lib/api'
 import { useSession, useCan } from '@/lib/session'
 import { formatNumber, formatDateTime, cn } from '@/lib/utils'
+import { exportCsv } from '@/lib/export-csv'
+import { exportExcel } from '@/lib/export-excel'
 import {
-  Button, Card, CardHeader, PageHeader, Input, Select, Field,
+  Button, Card, CardHeader, PageHeader, Input, Select, Field, Pagination,
   Table, THead, TH, TBody, TR, TD, Badge, TableSkeleton, Skeleton, EmptyState, ErrorState,
 } from '@/components/ui'
 import { useToast } from '@/components/toast'
 import { useConfirm } from '@/components/confirm'
-import { Building2, Users, Plus } from 'lucide-react'
+import { Building2, Users, Plus, ShieldCheck, History, BookOpen, Download, FileSpreadsheet } from 'lucide-react'
 
 // ── Widened session shapes (read-only; /auth/me returns full company + tenant) ──
 interface CompanyProfile {
@@ -52,8 +54,19 @@ interface UserWriteResult { id?: string; email?: string; updated?: boolean; erro
 const TABS = [
   { id: 'company', label: 'Perusahaan' },
   { id: 'users', label: 'Pengguna & Peran', perm: 'users.manage' },
+  { id: 'security', label: 'Keamanan Akun' },
+  { id: 'audit', label: 'Audit Log', perm: 'settings.view' },
+  { id: 'accounting', label: 'Akuntansi & Workflow', perm: 'settings.manage' },
 ] as const
 type TabId = (typeof TABS)[number]['id']
+
+const TAB_ICONS: Record<TabId, ReactNode> = {
+  company: <Building2 className="mr-1.5 inline h-3.5 w-3.5" />,
+  users: <Users className="mr-1.5 inline h-3.5 w-3.5" />,
+  security: <ShieldCheck className="mr-1.5 inline h-3.5 w-3.5" />,
+  audit: <History className="mr-1.5 inline h-3.5 w-3.5" />,
+  accounting: <BookOpen className="mr-1.5 inline h-3.5 w-3.5" />,
+}
 
 const VALUATION_LABEL: Record<string, string> = {
   WAC: 'WAC (rata-rata tertimbang)',
@@ -68,7 +81,7 @@ export default function SettingsPage() {
 
   return (
     <div>
-      <PageHeader title="Pengaturan" description="Profil perusahaan, pengguna, dan peran" />
+      <PageHeader title="Pengaturan" description="Profil perusahaan, pengguna, keamanan akun, audit log, dan akuntansi" />
 
       <div className="mb-4 inline-flex flex-wrap gap-1 rounded-lg bg-slate-100 p-1 dark:bg-slate-800">
         {visibleTabs.map((t) => (
@@ -83,13 +96,17 @@ export default function SettingsPage() {
                 : 'text-slate-500 hover:text-slate-800 dark:hover:text-slate-200',
             )}
           >
-            {t.id === 'company' ? <Building2 className="mr-1.5 inline h-3.5 w-3.5" /> : <Users className="mr-1.5 inline h-3.5 w-3.5" />}
+            {TAB_ICONS[t.id]}
             {t.label}
           </button>
         ))}
       </div>
 
-      {tab === 'company' ? <CompanyTab /> : <UsersTab />}
+      {tab === 'company' && <CompanyTab />}
+      {tab === 'users' && <UsersTab />}
+      {tab === 'security' && <SecurityTab />}
+      {tab === 'audit' && <AuditLogTab />}
+      {tab === 'accounting' && <AccountingWorkflowTab />}
     </div>
   )
 }
@@ -109,7 +126,7 @@ function CompanyTab() {
   if (error || !data) return <ErrorState message={error?.message} onRetry={refetch} />
 
   const company: CompanyProfile | null = data.company
-  const tenant: TenantProfile = data.tenant
+  const tenant: TenantProfile | null = data.tenant
 
   return (
     <div className="space-y-4">
@@ -135,9 +152,9 @@ function CompanyTab() {
         <Card>
           <CardHeader title="Tenant" subtitle="Konfigurasi workspace" />
           <dl className="space-y-2.5 p-5 text-sm">
-            <InfoRow label="Nama tenant" value={tenant.name} />
-            <InfoRow label="Metode valuasi persediaan" value={tenant.valuationMethod ? (VALUATION_LABEL[tenant.valuationMethod] ?? tenant.valuationMethod) : '—'} />
-            <InfoRow label="Mata uang dasar" value={tenant.baseCurrency ?? 'IDR'} />
+            <InfoRow label="Nama tenant" value={tenant?.name ?? '—'} />
+            <InfoRow label="Metode valuasi persediaan" value={tenant?.valuationMethod ? (VALUATION_LABEL[tenant.valuationMethod] ?? tenant.valuationMethod) : '—'} />
+            <InfoRow label="Mata uang dasar" value={tenant?.baseCurrency ?? 'IDR'} />
             <InfoRow label="Cabang aktif" value={data.branches.length > 0 ? data.branches.map((b) => b.name).join(', ') : '—'} />
           </dl>
         </Card>
@@ -373,5 +390,559 @@ function RolesCard({ roles }: { roles: RoleRow[] }) {
         </Table>
       )}
     </Card>
+  )
+}
+
+// ── Tab: Keamanan Akun (MFA + Ubah Password) ──
+interface MfaStatus {
+  enabled: boolean
+  secret?: string
+  otpauthUrl?: string
+}
+
+function SecurityTab() {
+  const toast = useToast()
+  const qc = useQueryClient()
+  const { data: mfa, isLoading, error, refetch } = useQuery({
+    queryKey: ['auth-mfa'],
+    queryFn: () => api<MfaStatus>('/auth/mfa'),
+  })
+
+  const [totpCode, setTotpCode] = useState('')
+  const [disableCode, setDisableCode] = useState('')
+  const [currentPassword, setCurrentPassword] = useState('')
+  const [newPassword, setNewPassword] = useState('')
+  const [confirmPassword, setConfirmPassword] = useState('')
+  const [pwError, setPwError] = useState<string | null>(null)
+
+  const enableMfa = useMutation({
+    mutationFn: (code: string) => api<{ enabled: boolean }>('/auth/mfa', {
+      method: 'POST',
+      body: JSON.stringify({ code }),
+    }),
+    onSuccess: () => {
+      toast.success('MFA aktif', 'Autentikasi dua faktor berhasil diaktifkan.')
+      setTotpCode('')
+      void qc.invalidateQueries({ queryKey: ['auth-mfa'] })
+      void qc.invalidateQueries({ queryKey: ['session'] })
+    },
+    onError: (e: Error) => toast.error('Aktivasi MFA gagal', e.message),
+  })
+
+  const disableMfa = useMutation({
+    mutationFn: (code: string) => api<{ enabled: boolean }>('/auth/mfa', {
+      method: 'DELETE',
+      body: JSON.stringify({ code }),
+    }),
+    onSuccess: () => {
+      toast.success('MFA dinonaktifkan')
+      setDisableCode('')
+      void qc.invalidateQueries({ queryKey: ['auth-mfa'] })
+      void qc.invalidateQueries({ queryKey: ['session'] })
+    },
+    onError: (e: Error) => toast.error('Gagal menonaktifkan MFA', e.message),
+  })
+
+  const changePassword = useMutation({
+    mutationFn: () => api<{ changed: boolean }>('/auth/password', {
+      method: 'PATCH',
+      body: JSON.stringify({ currentPassword, newPassword }),
+    }),
+    onSuccess: () => {
+      toast.success('Password diperbarui', 'Sesi perangkat lain otomatis dicabut.')
+      setCurrentPassword('')
+      setNewPassword('')
+      setConfirmPassword('')
+      setPwError(null)
+    },
+    onError: (e: Error) => toast.error('Gagal mengubah password', e.message),
+  })
+
+  const submitPassword = (e: React.FormEvent) => {
+    e.preventDefault()
+    if (newPassword.length < 8) {
+      setPwError('Password baru minimal 8 karakter.')
+      return
+    }
+    if (newPassword !== confirmPassword) {
+      setPwError('Konfirmasi password tidak cocok.')
+      return
+    }
+    setPwError(null)
+    changePassword.mutate()
+  }
+
+  return (
+    <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
+      <Card>
+        <CardHeader title="Autentikasi Dua Faktor (TOTP)" subtitle="Lindungi akun dengan aplikasi authenticator" />
+        <div className="p-5">
+          {isLoading ? (
+            <Skeleton className="h-40 w-full" />
+          ) : error ? (
+            <ErrorState message={error.message} onRetry={refetch} />
+          ) : mfa?.enabled ? (
+            <div className="space-y-4">
+              <div className="flex items-center gap-2">
+                <Badge status="ACTIVE">MFA Aktif</Badge>
+                <span className="text-xs text-slate-500">Login memerlukan kode 6 digit dari aplikasi authenticator.</span>
+              </div>
+              <form
+                className="space-y-3 border-t border-slate-100 pt-4 dark:border-slate-800"
+                onSubmit={(e) => {
+                  e.preventDefault()
+                  disableMfa.mutate(disableCode.trim())
+                }}
+              >
+                <Field label="Masukkan kode TOTP untuk menonaktifkan MFA">
+                  <Input
+                    value={disableCode}
+                    onChange={(e) => setDisableCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                    placeholder="6 digit kode"
+                    maxLength={6}
+                    required
+                  />
+                </Field>
+                <Button type="submit" variant="danger" size="sm" loading={disableMfa.isPending} disabled={disableCode.length !== 6}>
+                  Nonaktifkan MFA
+                </Button>
+              </form>
+            </div>
+          ) : (
+            <div className="space-y-4">
+              <p className="text-xs text-slate-600 dark:text-slate-400">
+                Tambahkan secret berikut ke Google Authenticator, Authy, atau 1Password, lalu masukkan kode 6 digit untuk mengaktifkan.
+              </p>
+              {mfa?.secret && (
+                <div className="rounded-lg bg-slate-50 p-3 dark:bg-slate-800/60">
+                  <p className="text-[11px] font-medium text-slate-500">Secret Key (Base32)</p>
+                  <p className="mt-1 select-all font-mono text-sm font-semibold text-slate-900 dark:text-slate-100">{mfa.secret}</p>
+                  {mfa.otpauthUrl && (
+                    <p className="mt-2 break-all text-[11px] text-slate-400">{mfa.otpauthUrl}</p>
+                  )}
+                </div>
+              )}
+              <form
+                className="space-y-3"
+                onSubmit={(e) => {
+                  e.preventDefault()
+                  enableMfa.mutate(totpCode.trim())
+                }}
+              >
+                <Field label="Kode verifikasi 6 digit">
+                  <Input
+                    value={totpCode}
+                    onChange={(e) => setTotpCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                    placeholder="123456"
+                    maxLength={6}
+                    required
+                  />
+                </Field>
+                <Button type="submit" size="sm" loading={enableMfa.isPending} disabled={totpCode.length !== 6}>
+                  Aktifkan MFA
+                </Button>
+              </form>
+            </div>
+          )}
+        </div>
+      </Card>
+
+      <Card>
+        <CardHeader title="Ubah Password" subtitle="Password baru minimal 8 karakter" />
+        <form className="space-y-4 p-5" onSubmit={submitPassword}>
+          <Field label="Password Saat Ini">
+            <Input type="password" value={currentPassword} onChange={(e) => setCurrentPassword(e.target.value)} required />
+          </Field>
+          <Field label="Password Baru">
+            <Input type="password" value={newPassword} onChange={(e) => setNewPassword(e.target.value)} minLength={8} required />
+          </Field>
+          <Field label="Konfirmasi Password Baru" error={pwError ?? undefined}>
+            <Input type="password" value={confirmPassword} onChange={(e) => setConfirmPassword(e.target.value)} minLength={8} required />
+          </Field>
+          <div className="flex justify-end">
+            <Button type="submit" loading={changePassword.isPending}>Simpan Password Baru</Button>
+          </div>
+        </form>
+      </Card>
+    </div>
+  )
+}
+
+// ── Tab: Audit Log ──
+interface AuditLogRow {
+  id: string
+  action: string
+  entity: string
+  entityId: string | null
+  diffJson: unknown
+  createdAt: string
+  user: { name: string; email: string } | null
+}
+interface AuditLogPayload {
+  items: AuditLogRow[]
+  pagination: ApiPagination
+}
+
+function AuditLogTab() {
+  const toast = useToast()
+  const [page, setPage] = useState(1)
+  const [action, setAction] = useState('')
+  const [entity, setEntity] = useState('')
+  const [search, setSearch] = useState('')
+  const [exporting, setExporting] = useState(false)
+
+  const { data, isLoading, error, refetch } = useQuery({
+    queryKey: ['audit-logs', page, action, entity, search],
+    queryFn: () => api<AuditLogPayload>(`/audit-logs${qs({ page, pageSize: 20, action, entity, search })}`),
+  })
+
+  const buildRows = () => ({
+    headers: ['Waktu', 'Pengguna', 'Email', 'Aksi', 'Entitas', 'ID Entitas', 'Detail'],
+    rows: (data?.items ?? []).map((row) => [
+      formatDateTime(row.createdAt),
+      row.user?.name ?? 'System',
+      row.user?.email ?? '',
+      row.action,
+      row.entity,
+      row.entityId ?? '',
+      row.diffJson ? JSON.stringify(row.diffJson) : '',
+    ]),
+  })
+
+  const handleCsv = () => {
+    if (!data?.items.length) return
+    const { headers, rows } = buildRows()
+    exportCsv('audit-log', headers, rows)
+  }
+
+  const handleExcel = async () => {
+    if (!data?.items.length) return
+    setExporting(true)
+    try {
+      const { headers, rows } = buildRows()
+      await exportExcel('audit-log', 'Audit Log', headers, rows)
+      toast.success('Ekspor Excel berhasil')
+    } catch (e) {
+      toast.error('Ekspor Excel gagal', e instanceof Error ? e.message : 'Terjadi kesalahan')
+    } finally {
+      setExporting(false)
+    }
+  }
+
+  return (
+    <Card>
+      <CardHeader
+        title="Audit Trail"
+        subtitle="Catatan aktivitas sensitif dan perubahan data"
+        action={(
+          <div className="flex gap-2">
+            <Button variant="outline" size="sm" onClick={handleCsv} disabled={!data?.items.length}>
+              <Download className="h-3.5 w-3.5" /> CSV
+            </Button>
+            <Button variant="outline" size="sm" onClick={() => void handleExcel()} disabled={!data?.items.length} loading={exporting}>
+              <FileSpreadsheet className="h-3.5 w-3.5" /> Excel
+            </Button>
+          </div>
+        )}
+      />
+      <div className="flex flex-wrap gap-3 border-b border-slate-100 px-4 py-3 dark:border-slate-800">
+        <Input
+          placeholder="Cari entitas, ID, atau pengguna..."
+          value={search}
+          onChange={(e) => { setSearch(e.target.value); setPage(1) }}
+          className="w-64"
+        />
+        <Input
+          placeholder="Filter aksi (mis. POST, UPDATE)"
+          value={action}
+          onChange={(e) => { setAction(e.target.value.toUpperCase()); setPage(1) }}
+          className="w-44"
+        />
+        <Input
+          placeholder="Filter entitas (mis. AccountMapping)"
+          value={entity}
+          onChange={(e) => { setEntity(e.target.value); setPage(1) }}
+          className="w-48"
+        />
+      </div>
+
+      {isLoading && <TableSkeleton rows={8} cols={5} />}
+      {error && <ErrorState message={error.message} onRetry={refetch} />}
+      {!isLoading && !error && data?.items.length === 0 && (
+        <EmptyState title="Belum ada audit log" description="Aktivitas yang tercatat sesuai filter akan tampil di sini." />
+      )}
+      {data && data.items.length > 0 && (
+        <>
+          <Table>
+            <THead>
+              <TR><TH>Waktu</TH><TH>Pengguna</TH><TH>Aksi</TH><TH>Entitas</TH><TH>Detail</TH></TR>
+            </THead>
+            <TBody>
+              {data.items.map((item) => (
+                <TR key={item.id}>
+                  <TD className="whitespace-nowrap text-xs text-slate-500">{formatDateTime(item.createdAt)}</TD>
+                  <TD className="text-xs">
+                    <div className="font-medium text-slate-900 dark:text-slate-100">{item.user?.name ?? 'System'}</div>
+                    {item.user?.email && <div className="text-slate-400">{item.user.email}</div>}
+                  </TD>
+                  <TD><Badge status={item.action}>{item.action}</Badge></TD>
+                  <TD className="text-xs">
+                    <span className="font-medium text-slate-900 dark:text-slate-100">{item.entity}</span>
+                    {item.entityId && <span className="ml-1 font-mono text-[11px] text-slate-400">#{item.entityId.slice(0, 8)}</span>}
+                  </TD>
+                  <TD className="max-w-xs truncate font-mono text-[11px] text-slate-500">
+                    {item.diffJson ? JSON.stringify(item.diffJson) : '—'}
+                  </TD>
+                </TR>
+              ))}
+            </TBody>
+          </Table>
+          <Pagination
+            page={data.pagination.page}
+            pageSize={data.pagination.pageSize}
+            total={data.pagination.total}
+            onPageChange={setPage}
+          />
+        </>
+      )}
+    </Card>
+  )
+}
+
+// ── Tab: Akuntansi & Workflow Approval ──
+interface AccountItem { id: string; code: string; name: string; type: string; isActive: boolean; isPostable: boolean }
+interface AccountMappingItem { id: string; key: string; accountId: string; account: { id: string; code: string; name: string; type: string } }
+interface AccountingPayload { accounts: AccountItem[]; mappings: AccountMappingItem[]; availableKeys: string[] }
+
+interface WorkflowStepItem { level: number; name: string; approverRoleCode: string; minAmount: string | number; maxAmount: string | number | null }
+interface WorkflowItem { id: string; documentType: string; name: string; isActive: boolean; steps: WorkflowStepItem[] }
+interface WorkflowsPayload {
+  workflows: WorkflowItem[]
+  roles: { code: string; name: string }[]
+  documentTypes: string[]
+}
+
+function AccountingWorkflowTab() {
+  const toast = useToast()
+  const qc = useQueryClient()
+
+  const accountingQ = useQuery({
+    queryKey: ['settings-accounting'],
+    queryFn: () => api<AccountingPayload>('/settings/accounting'),
+  })
+  const workflowsQ = useQuery({
+    queryKey: ['settings-workflows'],
+    queryFn: () => api<WorkflowsPayload>('/settings/workflows'),
+  })
+
+  const [selectedMappingKey, setSelectedMappingKey] = useState('')
+  const [selectedAccountId, setSelectedAccountId] = useState('')
+
+  const [newCode, setNewCode] = useState('')
+  const [newName, setNewName] = useState('')
+  const [newType, setNewType] = useState<'ASSET' | 'LIABILITY' | 'EQUITY' | 'REVENUE' | 'EXPENSE'>('EXPENSE')
+
+  const [wfDocType, setWfDocType] = useState('PURCHASE_REQUEST')
+  const [wfName, setWfName] = useState('Persetujuan Dokumen')
+  const [wfActive, setWfActive] = useState(true)
+  const [wfRoleCode, setWfRoleCode] = useState('')
+  const [wfMinAmount, setWfMinAmount] = useState('0')
+
+  const saveMapping = useMutation({
+    mutationFn: () => api('/settings/accounting', {
+      method: 'PUT',
+      body: JSON.stringify({ key: selectedMappingKey, accountId: selectedAccountId }),
+    }),
+    onSuccess: () => {
+      toast.success('Mapping COA disimpan')
+      setSelectedMappingKey('')
+      setSelectedAccountId('')
+      void qc.invalidateQueries({ queryKey: ['settings-accounting'] })
+    },
+    onError: (e: Error) => toast.error('Gagal menyimpan mapping', e.message),
+  })
+
+  const createAccount = useMutation({
+    mutationFn: () => api('/settings/accounting', {
+      method: 'POST',
+      body: JSON.stringify({ code: newCode.trim(), name: newName.trim(), type: newType, isPostable: true }),
+    }),
+    onSuccess: () => {
+      toast.success('Akun COA ditambahkan')
+      setNewCode('')
+      setNewName('')
+      void qc.invalidateQueries({ queryKey: ['settings-accounting'] })
+    },
+    onError: (e: Error) => toast.error('Gagal menambah akun', e.message),
+  })
+
+  const saveWorkflow = useMutation({
+    mutationFn: () => api('/settings/workflows', {
+      method: 'PUT',
+      body: JSON.stringify({
+        documentType: wfDocType,
+        name: wfName.trim() || `Approval ${wfDocType}`,
+        isActive: wfActive,
+        steps: [
+          {
+            level: 1,
+            name: 'Persetujuan Level 1',
+            approverRoleCode: wfRoleCode || workflowsQ.data?.roles[0]?.code || 'FINANCE_MANAGER',
+            minAmount: Number(wfMinAmount || 0),
+            maxAmount: null,
+          },
+        ],
+      }),
+    }),
+    onSuccess: () => {
+      toast.success('Workflow approval disimpan')
+      void qc.invalidateQueries({ queryKey: ['settings-workflows'] })
+    },
+    onError: (e: Error) => toast.error('Gagal menyimpan workflow', e.message),
+  })
+
+  const postableAccounts = (accountingQ.data?.accounts ?? []).filter((a) => a.isActive && a.isPostable)
+
+  return (
+    <div className="space-y-6">
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-3">
+        <div className="lg:col-span-2">
+          <Card>
+            <CardHeader title="Mapping Akun Otomatis (COA)" subtitle="Akun default untuk jurnal otomatis penjualan, pembelian, kas, dan persediaan" />
+            {accountingQ.isLoading ? (
+              <TableSkeleton rows={6} cols={3} />
+            ) : accountingQ.error ? (
+              <ErrorState message={accountingQ.error.message} onRetry={accountingQ.refetch} />
+            ) : (
+              <>
+                <div className="flex flex-wrap items-end gap-3 border-b border-slate-100 p-4 dark:border-slate-800">
+                  <Field label="Kunci Mapping">
+                    <Select value={selectedMappingKey} onChange={(e) => setSelectedMappingKey(e.target.value)} className="w-56">
+                      <option value="">— Pilih kunci —</option>
+                      {(accountingQ.data?.availableKeys ?? []).map((k) => <option key={k} value={k}>{k}</option>)}
+                    </Select>
+                  </Field>
+                  <Field label="Akun COA Tujuan">
+                    <Select value={selectedAccountId} onChange={(e) => setSelectedAccountId(e.target.value)} className="w-72">
+                      <option value="">— Pilih akun —</option>
+                      {postableAccounts.map((a) => <option key={a.id} value={a.id}>{a.code} — {a.name}</option>)}
+                    </Select>
+                  </Field>
+                  <Button
+                    size="sm"
+                    loading={saveMapping.isPending}
+                    disabled={!selectedMappingKey || !selectedAccountId}
+                    onClick={() => saveMapping.mutate()}
+                  >
+                    Simpan Mapping
+                  </Button>
+                </div>
+                <Table>
+                  <THead><TR><TH>Kunci</TH><TH>Kode Akun</TH><TH>Nama Akun</TH></TR></THead>
+                  <TBody>
+                    {(accountingQ.data?.mappings ?? []).map((m) => (
+                      <TR key={m.id}>
+                        <TD className="font-mono text-xs font-medium text-slate-900 dark:text-slate-100">{m.key}</TD>
+                        <TD className="font-mono text-xs">{m.account.code}</TD>
+                        <TD>{m.account.name}</TD>
+                      </TR>
+                    ))}
+                  </TBody>
+                </Table>
+              </>
+            )}
+          </Card>
+        </div>
+
+        <Card>
+          <CardHeader title="Tambah Akun COA" subtitle="Akun baru siap diposting pada jurnal" />
+          <form
+            className="space-y-4 p-5"
+            onSubmit={(e) => {
+              e.preventDefault()
+              createAccount.mutate()
+            }}
+          >
+            <Field label="Kode Akun *">
+              <Input value={newCode} onChange={(e) => setNewCode(e.target.value)} placeholder="mis. 6210" required minLength={2} />
+            </Field>
+            <Field label="Nama Akun *">
+              <Input value={newName} onChange={(e) => setNewName(e.target.value)} placeholder="mis. Beban Logistik" required minLength={2} />
+            </Field>
+            <Field label="Tipe Akun *">
+              <Select value={newType} onChange={(e) => setNewType(e.target.value as typeof newType)}>
+                <option value="ASSET">ASSET (Aset)</option>
+                <option value="LIABILITY">LIABILITY (Liabilitas)</option>
+                <option value="EQUITY">EQUITY (Ekuitas)</option>
+                <option value="REVENUE">REVENUE (Pendapatan)</option>
+                <option value="EXPENSE">EXPENSE (Beban)</option>
+              </Select>
+            </Field>
+            <Button type="submit" loading={createAccount.isPending} className="w-full">
+              <Plus className="h-4 w-4" /> Tambah Akun COA
+            </Button>
+          </form>
+        </Card>
+      </div>
+
+      <Card>
+        <CardHeader title="Aturan Approval Workflow" subtitle="Atur dokumen yang memerlukan persetujuan bertingkat" />
+        {workflowsQ.isLoading ? (
+          <TableSkeleton rows={4} cols={4} />
+        ) : workflowsQ.error ? (
+          <ErrorState message={workflowsQ.error.message} onRetry={workflowsQ.refetch} />
+        ) : (
+          <div className="space-y-4 p-5">
+            <div className="grid grid-cols-1 gap-3 rounded-lg border border-slate-200 p-4 dark:border-slate-800 md:grid-cols-5">
+              <Field label="Tipe Dokumen">
+                <Select value={wfDocType} onChange={(e) => setWfDocType(e.target.value)}>
+                  {(workflowsQ.data?.documentTypes ?? []).map((dt) => <option key={dt} value={dt}>{dt}</option>)}
+                </Select>
+              </Field>
+              <Field label="Nama Aturan">
+                <Input value={wfName} onChange={(e) => setWfName(e.target.value)} />
+              </Field>
+              <Field label="Role Approver Level 1">
+                <Select value={wfRoleCode || workflowsQ.data?.roles[0]?.code || ''} onChange={(e) => setWfRoleCode(e.target.value)}>
+                  {(workflowsQ.data?.roles ?? []).map((r) => <option key={r.code} value={r.code}>{r.code} — {r.name}</option>)}
+                </Select>
+              </Field>
+              <Field label="Minimal Nilai (Rp)">
+                <Input type="number" min={0} value={wfMinAmount} onChange={(e) => setWfMinAmount(e.target.value)} />
+              </Field>
+              <div className="flex items-end justify-between gap-2">
+                <label className="flex items-center gap-2 text-xs text-slate-600 dark:text-slate-300">
+                  <input type="checkbox" checked={wfActive} onChange={(e) => setWfActive(e.target.checked)} />
+                  Aktif
+                </label>
+                <Button size="sm" loading={saveWorkflow.isPending} onClick={() => saveWorkflow.mutate()}>
+                  Simpan Aturan
+                </Button>
+              </div>
+            </div>
+
+            {(workflowsQ.data?.workflows ?? []).length === 0 ? (
+              <EmptyState title="Belum ada workflow kustom" description="Simpan aturan di atas untuk mengaktifkan approval dokumen." />
+            ) : (
+              <Table>
+                <THead><TR><TH>Tipe Dokumen</TH><TH>Nama</TH><TH>Status</TH><TH>Steps</TH></TR></THead>
+                <TBody>
+                  {(workflowsQ.data?.workflows ?? []).map((wf) => (
+                    <TR key={wf.id}>
+                      <TD className="font-mono text-xs font-medium text-slate-900 dark:text-slate-100">{wf.documentType}</TD>
+                      <TD>{wf.name}</TD>
+                      <TD><Badge status={wf.isActive ? 'ACTIVE' : 'INACTIVE'}>{wf.isActive ? 'Aktif' : 'Nonaktif'}</Badge></TD>
+                      <TD className="text-xs text-slate-500">
+                        {wf.steps.map((s) => `L${s.level}: ${s.approverRoleCode} (>= ${formatNumber(Number(s.minAmount))})`).join(' → ')}
+                      </TD>
+                    </TR>
+                  ))}
+                </TBody>
+              </Table>
+            )}
+          </div>
+        )}
+      </Card>
+    </div>
   )
 }

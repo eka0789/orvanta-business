@@ -10,7 +10,7 @@ import { useCan } from '@/lib/session'
 import { useToast } from '@/components/toast'
 import { useConfirm } from '@/components/confirm'
 import { Button, Card, CardHeader, PageHeader, LoadingState, ErrorState, Badge, Field, Input, Table, THead, TH, TBody, TR, TD, EmptyState, statusLabel } from '@/components/ui'
-import { Check, Truck, FileText, XCircle } from 'lucide-react'
+import { Check, Truck, FileText, XCircle, Printer } from 'lucide-react'
 
 interface SOItem {
   id: string; qty: string; deliveredQty: string
@@ -155,6 +155,9 @@ export default function SalesOrderDetailPage() {
         action={(
           <>
             <Badge status={status}>{statusLabel(status)}</Badge>
+            <Button variant="outline" size="sm" className="no-print" onClick={() => window.print()}>
+              <Printer className="h-4 w-4" /> Cetak / PDF
+            </Button>
             {status === 'DRAFT' && can('sales.order.update') && (
               <Button
                 size="sm" loading={runAction.isPending && runAction.variables?.action === 'confirm'}

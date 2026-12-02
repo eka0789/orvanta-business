@@ -37,6 +37,17 @@ export function extractToolArgs(toolName: string, message: string): Record<strin
   return { days: 30 }
 }
 
+/** Susun riwayat percakapan (USER/ASSISTANT) untuk konteks multi-turn LLM. */
+export function buildConversationHistory(rows: { role: string; content: string }[], maxTurns = 6): ChatMessage[] {
+  return rows
+    .filter((r) => r.role === 'USER' || r.role === 'ASSISTANT')
+    .slice(-maxTurns)
+    .map((r) => ({
+      role: r.role === 'USER' ? 'user' : 'assistant',
+      content: r.content.slice(0, 1500),
+    }))
+}
+
 async function executeTool(ctx: TenantContext, tool: ToolDef, args: unknown): Promise<unknown> {
   const start = Date.now()
   let result: unknown = null
@@ -167,9 +178,18 @@ export async function aiChat(ctx: TenantContext, input: { message: string; conve
     toolName = tool.name
     const data = await executeTool(ctx, tool, extractToolArgs(tool.name, message))
     if (isAIConfigured()) {
+      const priorRows = await prisma.aIMessage.findMany({
+        where: { conversationId },
+        orderBy: { createdAt: 'desc' },
+        skip: 1, // lewati pesan USER yang baru saja disimpan
+        take: 6,
+        select: { role: true, content: true },
+      })
+      const history = buildConversationHistory([...priorRows].reverse())
       const contextJson = JSON.stringify(data).slice(0, 6000)
       const messages: ChatMessage[] = [
         { role: 'system', content: AI_SYSTEM_PROMPT },
+        ...history,
         { role: 'user', content: `Pertanyaan: ${message}\n\nHasil tool ${tool.name} (data aktual dari database):\n${contextJson}\n\nSusun jawaban sesuai format aturan sistem.` },
       ]
       try {

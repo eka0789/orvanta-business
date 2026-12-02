@@ -1,14 +1,18 @@
 import { NextRequest } from 'next/server'
+import { cookies } from 'next/headers'
 import { z } from 'zod'
 import { createHash, randomBytes } from 'crypto'
 import bcrypt from 'bcryptjs'
-import { ok, parseBody, rateLimit, fail, renderError } from '@/server/api'
+import { ok, parseBody, rateLimit, fail, renderError, audit } from '@/server/api'
+import { getPlatformAdminSession, getTenantContext, revokeAllUserSessions } from '@/server/auth/session'
 import { prisma } from '@/server/db'
 import { getMailer } from '@/server/services/mailer'
 
 /**
- * Password reset (FR-001): minta token via email (abstraction; CONSOLE di dev),
- * reset dengan token + password baru. Token disimpan sebagai SHA-256 hash, TTL 1 jam.
+ * Password reset & change (FR-001):
+ *  - POST: minta token via email (TTL 1 jam)
+ *  - PUT: reset dengan token + password baru
+ *  - PATCH: ganti password user yang sedang login (verifikasi password saat ini)
  */
 const forgotSchema = z.object({ email: z.string().email() })
 
@@ -17,7 +21,6 @@ export const POST = async (req: NextRequest) => {
     rateLimit('forgot:' + (req.headers.get('x-forwarded-for') ?? 'local'), 10, 60_000)
     const { email } = await parseBody(req, forgotSchema)
     const user = await prisma.user.findUnique({ where: { email: email.toLowerCase() } })
-    // respons selalu ok (anti user-enumeration)
     const generic = { message: 'Jika email terdaftar, instruksi reset telah dikirim.' }
     if (!user || !user.isActive) return ok(generic)
 
@@ -33,7 +36,6 @@ export const POST = async (req: NextRequest) => {
     const link = `${process.env.APP_URL ?? 'http://localhost:3100'}/reset-password?token=${token}`
     await mailer.send(user.email, 'Reset password Orvanta Business', `Klik tautan berikut (berlaku 1 jam): ${link}`)
     const result: Record<string, unknown> = { ...generic }
-    // non-production: tampilkan token agar alur bisa diuji tanpa SMTP (tidak pernah di produksi)
     if (process.env.NODE_ENV !== 'production') result.devToken = token
     return ok(result)
   } catch (e) {
@@ -57,10 +59,45 @@ export const PUT = async (req: NextRequest) => {
     await prisma.$transaction([
       prisma.user.update({ where: { id: row.userId }, data: { passwordHash } }),
       prisma.passwordResetToken.update({ where: { id: row.id }, data: { usedAt: new Date() } }),
-      // keamanan: logout paksa semua sesi
       prisma.userSession.updateMany({ where: { userId: row.userId, revokedAt: null }, data: { revokedAt: new Date() } }),
     ])
     return ok({ reset: true })
+  } catch (e) {
+    return renderError(e)
+  }
+}
+
+const changeSchema = z.object({
+  currentPassword: z.string().min(1),
+  newPassword: z.string().min(8).max(72),
+})
+
+export const PATCH = async (req: NextRequest) => {
+  try {
+    const ctx = await getTenantContext()
+    const admin = ctx ? null : await getPlatformAdminSession()
+    const userId = ctx?.userId ?? admin?.id
+    if (!userId) return fail('UNAUTHORIZED', 'Authentication required', 401)
+
+    rateLimit(`pw-change:${userId}`, 10, 60_000)
+    const { currentPassword, newPassword } = await parseBody(req, changeSchema)
+    if (currentPassword === newPassword) {
+      return fail('VALIDATION_ERROR', 'Password baru harus berbeda dari password saat ini', 422)
+    }
+
+    const user = await prisma.user.findUnique({ where: { id: userId } })
+    if (!user || !user.isActive) return fail('UNAUTHORIZED', 'User tidak aktif', 401)
+    const valid = await bcrypt.compare(currentPassword, user.passwordHash)
+    if (!valid) return fail('VALIDATION_ERROR', 'Password saat ini salah', 422)
+
+    const passwordHash = await bcrypt.hash(newPassword, 10)
+    await prisma.user.update({ where: { id: user.id }, data: { passwordHash } })
+
+    const store = await cookies()
+    const currentToken = store.get('businessos_session')?.value
+    await revokeAllUserSessions(user.id, currentToken)
+    await audit(ctx, 'PASSWORD_CHANGE', 'User', user.id)
+    return ok({ changed: true })
   } catch (e) {
     return renderError(e)
   }

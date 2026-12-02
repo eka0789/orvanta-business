@@ -3,6 +3,7 @@ import { D } from '@/server/domain/enums'
 import { BusinessError } from '@/server/errors'
 import type { TenantContext } from '@/server/auth/session'
 import { prisma } from '@/server/db'
+import { postJournal } from './journal'
 
 const PD = Prisma.Decimal
 
@@ -90,14 +91,88 @@ export async function balanceSheet(ctx: TenantContext, asOf: Date) {
   }))
   const sumBy = (t: string) => rows.filter((r) => r.type === t).reduce((a, r) => a.plus(r.balance), new PD(0))
   const assets = sumBy('ASSET'), liabilities = sumBy('LIABILITY'), equity = sumBy('EQUITY')
+  const currentEarnings = sumBy('REVENUE').minus(sumBy('EXPENSE'))
+  const totalEquity = equity.plus(currentEarnings)
   return {
     asOf: asOf.toISOString(),
     rows,
     assets: assets.toFixed(2),
     liabilities: liabilities.toFixed(2),
     equity: equity.toFixed(2),
-    checkEquity: assets.minus(liabilities).minus(equity).toFixed(2), // should be 0 when closed-period P&L rolled into equity
+    currentEarnings: currentEarnings.toFixed(2),
+    totalEquity: totalEquity.toFixed(2),
+    checkEquity: assets.minus(liabilities).minus(totalEquity).toFixed(2),
   }
+}
+
+/** Tutup buku akhir tahun fiskal: nol-kan akun REVENUE & EXPENSE tahun tsb ke akun Laba Ditahan (EQUITY). */
+export async function postClosingEntry(
+  tx: Prisma.TransactionClient,
+  ctx: TenantContext,
+  year: number,
+  retainedEarningsAccountId: string,
+) {
+  const retained = await tx.account.findFirst({
+    where: { id: retainedEarningsAccountId, tenantId: ctx.tenantId, type: 'EQUITY', isActive: true, isPostable: true },
+  })
+  if (!retained) throw new BusinessError('NOT_FOUND', 'Akun Laba Ditahan (EQUITY) tidak ditemukan atau tidak aktif')
+
+  const from = new Date(year, 0, 1)
+  const to = new Date(year, 11, 31, 23, 59, 59, 999)
+  const existingClosing = await tx.journalEntry.findFirst({
+    where: { tenantId: ctx.tenantId, sourceType: 'CLOSING_ENTRY', sourceId: String(year), status: 'POSTED' },
+  })
+  if (existingClosing) {
+    throw new BusinessError('CONFLICT', `Closing journal untuk tahun ${year} sudah pernah diposting (${existingClosing.code})`)
+  }
+
+  const lines = await tx.journalLine.findMany({
+    where: {
+      account: { tenantId: ctx.tenantId, type: { in: ['REVENUE', 'EXPENSE'] } },
+      entry: { tenantId: ctx.tenantId, status: { in: ['POSTED', 'REVERSED'] }, entryDate: { gte: from, lte: to } },
+    },
+    include: { account: { select: { id: true, code: true, type: true } } },
+  })
+
+  const netByAccount = new Map<string, { type: string; net: Prisma.Decimal }>()
+  for (const l of lines) {
+    const cur = netByAccount.get(l.accountId) ?? { type: l.account.type, net: new PD(0) }
+    cur.net = cur.net.plus(l.debit).minus(l.credit)
+    netByAccount.set(l.accountId, cur)
+  }
+
+  const closingLines: { accountId: string; debit?: Prisma.Decimal; credit?: Prisma.Decimal; memo?: string }[] = []
+  let netIncome = new PD(0)
+
+  for (const [accountId, info] of netByAccount) {
+    const rounded = info.net.toDecimalPlaces(2)
+    if (rounded.isZero()) continue
+    if (rounded.greaterThan(0)) {
+      closingLines.push({ accountId, credit: rounded, memo: `Closing ${year}` })
+    } else {
+      closingLines.push({ accountId, debit: rounded.abs(), memo: `Closing ${year}` })
+    }
+    netIncome = netIncome.minus(rounded)
+  }
+
+  if (closingLines.length === 0) {
+    throw new BusinessError('BUSINESS_RULE', `Tidak ada saldo pendapatan/beban yang perlu ditutup untuk tahun ${year}`)
+  }
+
+  const netRounded = netIncome.toDecimalPlaces(2)
+  if (netRounded.greaterThan(0)) {
+    closingLines.push({ accountId: retained.id, credit: netRounded, memo: `Laba bersih ${year}` })
+  } else if (netRounded.lessThan(0)) {
+    closingLines.push({ accountId: retained.id, debit: netRounded.abs(), memo: `Rugi bersih ${year}` })
+  }
+
+  return postJournal(tx, ctx, {
+    date: new Date(year, 11, 31),
+    description: `Jurnal penutup tahun fiskal ${year}`,
+    sourceType: 'CLOSING_ENTRY',
+    sourceId: String(year),
+    lines: closingLines,
+  })
 }
 
 export async function arAging(ctx: TenantContext, asOf: Date) {

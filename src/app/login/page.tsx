@@ -13,6 +13,8 @@ const IS_DEMO_MODE = process.env.NEXT_PUBLIC_DEMO_MODE === 'true'
 interface LoginResponse {
   mfaRequired?: boolean
   challenge?: string
+  isPlatformAdmin?: boolean
+  tenant?: { id: string; name: string; slug: string } | null
 }
 
 export default function LoginPage() {
@@ -41,7 +43,7 @@ export default function LoginPage() {
         return
       }
       queryClient.clear()
-      router.push('/')
+      router.push(res?.isPlatformAdmin && !res?.tenant ? '/platform' : '/')
       router.refresh()
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Login gagal'
@@ -58,12 +60,12 @@ export default function LoginPage() {
     setError(null)
     setLoading(true)
     try {
-      await api('/auth/mfa/challenge', {
+      const res = await api<LoginResponse>('/auth/mfa/challenge', {
         method: 'POST',
         body: JSON.stringify({ challenge: mfaChallenge, code: totpCode.trim() }),
       })
       queryClient.clear()
-      router.push('/')
+      router.push(res?.isPlatformAdmin && !res?.tenant ? '/platform' : '/')
       router.refresh()
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Verifikasi MFA gagal'

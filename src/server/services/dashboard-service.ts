@@ -1,6 +1,7 @@
 import { Prisma } from '@prisma/client'
 
 import type { TenantContext } from '@/server/auth/session'
+import { warehouseBranchWhere } from '@/server/auth/branch-scope'
 import { prisma } from '@/server/db'
 import { profitAndLoss } from './finance-service'
 
@@ -43,10 +44,10 @@ function pctChange(current: Prisma.Decimal, previous: Prisma.Decimal): string {
 }
 
 export async function dashboardSummary(ctx: TenantContext, range: DashboardRange, branchId?: string, warehouseId?: string) {
-  const soBranchWhere = branchId ? { warehouse: { branchId } } : {}
+  const soBranchWhere = warehouseBranchWhere(ctx, branchId)
   const stockWhere = {
     tenantId: ctx.tenantId,
-    ...(warehouseId ? { warehouseId } : branchId ? { warehouse: { branchId } } : {}),
+    ...(warehouseId ? { warehouseId } : soBranchWhere),
   }
 
   const [pl, plPrev, cashData, arOutstanding, apOutstanding, stockBalances, pendingApprovals, monthly, topProducts, slowProducts, branchPerf, salesCount, salesCountPrev] = await Promise.all([
