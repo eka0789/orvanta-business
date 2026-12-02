@@ -68,7 +68,7 @@ describe('Payroll', () => {
 describe('Depreciation', () => {
   it('runs monthly straight-line depreciation idempotently with balanced journal', async () => {
     await prisma.fixedAsset.create({
-      data: { tenantId: fx.tenantA.tenantId, code: 'FA-T1', name: 'Mobil Test', acquisitionDate: new Date(), cost: 120_000, salvageValue: 0, usefulLifeMonths: 12, createdBy: fx.tenantA.userId },
+      data: { tenantId: fx.tenantA.tenantId, code: 'FA-T1', name: 'Mobil Test', acquisitionDate: new Date(2026, 0, 1), cost: 120_000, salvageValue: 0, usefulLifeMonths: 12, createdBy: fx.tenantA.userId },
     })
     const run = await prisma.$transaction(async (tx) => runDepreciation(tx, fx.tenantA, 2026, 10))
     expect(run.totalAmount.toFixed(2)).toBe('10000.00') // (120000-0)/12

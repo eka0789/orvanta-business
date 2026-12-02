@@ -1,19 +1,23 @@
-version: "3.9"
-
 services:
   app:
-    build: .
+    build:
+      context: .
+      args:
+        DB_PROVIDER: postgresql
+        NEXT_PUBLIC_DEMO_MODE: ${NEXT_PUBLIC_DEMO_MODE:-false}
     environment:
       DATABASE_URL: postgresql://businessos:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}@postgres:5432/businessos?schema=public
       AUTH_SECRET: ${AUTH_SECRET:?set AUTH_SECRET}
+      APP_URL: ${APP_URL:-http://localhost}
+      NEXT_PUBLIC_DEMO_MODE: ${NEXT_PUBLIC_DEMO_MODE:-false}
       NODE_ENV: production
     depends_on:
       postgres:
         condition: service_healthy
       redis:
         condition: service_healthy
-    ports:
-      - "3000:3000"
+    expose:
+      - "3000"
     volumes:
       - app_data:/app/data
     restart: unless-stopped
@@ -22,7 +26,7 @@ services:
     image: postgres:16-alpine
     environment:
       POSTGRES_USER: businessos
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
       POSTGRES_DB: businessos
     volumes:
       - pg_data:/var/lib/postgresql/data
@@ -57,12 +61,15 @@ services:
       - app
     restart: unless-stopped
 
-  # backup sidecar: pg_dump terjadwal (01:30 UTC)
+  # backup sidecar: pg_dump terjadwal (~01:00 UTC)
   backup:
     image: postgres:16-alpine
     environment:
-      PGPASSWORD: ${POSTGRES_PASSWORD}
-    entrypoint: ["/bin/sh", "-c", "while true; do if [ \"$$(date +%H)\" = \"01\" ]; then pg_dump -h postgres -U businessos businessos | gzip > /backups/businessos-$$(date +%Y%m%d).sql.gz && find /backups -mtime +14 -delete; sleep 3600; else sleep 60; fi; done"]
+      PGPASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
+    entrypoint:
+      - "/bin/sh"
+      - "-c"
+      - "set -e; while true; do if [ \"$$(date +%H)\" = \"01\" ]; then TMP=/backups/businessos-$$(date +%Y%m%d).sql.gz.tmp; OUT=/backups/businessos-$$(date +%Y%m%d).sql.gz; if pg_dump -h postgres -U businessos businessos > /tmp/dump.sql && gzip -c /tmp/dump.sql > \"$$TMP\" && mv \"$$TMP\" \"$$OUT\"; then rm -f /tmp/dump.sql; find /backups -name 'businessos-*.sql.gz' -mtime +14 -delete; else rm -f /tmp/dump.sql \"$$TMP\"; fi; sleep 3600; else sleep 60; fi; done"
     volumes:
       - ./backups:/backups
     depends_on:

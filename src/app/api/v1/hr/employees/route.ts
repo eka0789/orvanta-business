@@ -1,6 +1,5 @@
-import { NextRequest } from 'next/server'
 import { z } from 'zod'
-import { withTenant, ok, parseBody, parseQuery, audit } from '@/server/api'
+import { withTenant, ok, fail, parseBody, parseQuery, audit } from '@/server/api'
 import { requirePermission } from '@/server/auth/session'
 import { prisma } from '@/server/db'
 import { requireEntitlement } from '@/server/auth/entitlement'
@@ -48,7 +47,7 @@ export const POST = withTenant(async (req, ctx) => {
   requirePermission(ctx, 'hr.manage')
   const body = await parseBody(req, createSchema)
   const exists = await prisma.employee.findUnique({ where: { tenantId_code: { tenantId: ctx.tenantId, code: body.code } } })
-  if (exists) return ok({ error: 'CODE_EXISTS' }, 409)
+  if (exists) return fail('CONFLICT', 'Employee code already exists', 409)
   const employee = await prisma.employee.create({
     data: {
       tenantId: ctx.tenantId, code: body.code, name: body.name,
@@ -76,7 +75,7 @@ export const PATCH = withTenant(async (req, ctx) => {
   requirePermission(ctx, 'hr.manage')
   const body = await parseBody(req, patchSchema)
   const employee = await prisma.employee.findFirst({ where: { id: body.id, tenantId: ctx.tenantId } })
-  if (!employee) return ok({ error: 'NOT_FOUND' }, 404)
+  if (!employee) return fail('NOT_FOUND', 'Employee not found', 404)
   const updated = await prisma.employee.update({
     where: { id: employee.id },
     data: {

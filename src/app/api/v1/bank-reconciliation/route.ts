@@ -1,7 +1,6 @@
-import { NextRequest } from 'next/server'
 import { z } from 'zod'
-import { withTenant, ok, parseBody, audit } from '@/server/api'
-import { requirePermission } from '@/server/auth/session'
+import { withTenant, ok, fail, parseBody, audit } from '@/server/api'
+import { requireAnyPermission, requirePermission } from '@/server/auth/session'
 import { prisma } from '@/server/db'
 import { Prisma } from '@prisma/client'
 import { closeReconciliation } from '@/server/services/bank-recon-service'
@@ -20,10 +19,13 @@ export const GET = withTenant(async (_req, ctx) => {
   // kandidat GL lines (kas/bank) untuk pemadanan — per recon
   const glByRecon: Record<string, unknown[]> = {}
   for (const r of recons) {
-    const account = await prisma.paymentAccount.findFirst({ where: { id: r.paymentAccountId }, select: { accountId: true } })
+    const account = await prisma.paymentAccount.findFirst({
+      where: { id: r.paymentAccountId, tenantId: ctx.tenantId },
+      select: { accountId: true },
+    })
     if (!account) continue
     const glLines = await prisma.journalLine.findMany({
-      where: { accountId: account.accountId, entry: { tenantId: ctx.tenantId, status: 'POSTED' } },
+      where: { accountId: account.accountId, entry: { tenantId: ctx.tenantId, status: { in: ['POSTED', 'REVERSED'] } } },
       orderBy: { entry: { entryDate: 'desc' } },
       take: 200,
       select: {
@@ -55,10 +57,10 @@ const createSchema = z.object({
 
 /** Buat sesi rekonsiliasi dari rekening koran (tempel/manual). */
 export const POST = withTenant(async (req, ctx) => {
-  requirePermission(ctx, 'finance.view')
+  requireAnyPermission(ctx, ['finance.journal.create', 'finance.paymentaccount.manage'])
   const body = await parseBody(req, createSchema)
   const paymentAccount = await prisma.paymentAccount.findFirst({ where: { id: body.paymentAccountId, tenantId: ctx.tenantId } })
-  if (!paymentAccount) return ok({ error: 'PAYMENT_ACCOUNT_NOT_FOUND' }, 404)
+  if (!paymentAccount) return fail('NOT_FOUND', 'Payment account not found', 404)
   const recon = await prisma.bankReconciliation.create({
     data: {
       tenantId: ctx.tenantId, paymentAccountId: body.paymentAccountId,
@@ -80,20 +82,30 @@ const matchSchema = z.object({
 
 /** Padankan satu baris koran dengan satu baris jurnal GL. */
 export const PUT = withTenant(async (req, ctx) => {
-  requirePermission(ctx, 'finance.view')
+  requireAnyPermission(ctx, ['finance.journal.create', 'finance.paymentaccount.manage'])
   const body = await parseBody(req, matchSchema)
-  const recon = await prisma.bankReconciliation.findFirst({ where: { id: body.reconId, tenantId: ctx.tenantId } })
-  if (!recon) return ok({ error: 'NOT_FOUND' }, 404)
-  if (recon.status !== 'DRAFT') return ok({ error: 'ALREADY_CLOSED' }, 422)
-  const line = await prisma.bankReconLine.findFirst({ where: { id: body.lineId, reconId: recon.id } })
-  if (!line) return ok({ error: 'LINE_NOT_FOUND' }, 404)
-  const journalLine = await prisma.journalLine.findFirst({
-    where: { id: body.journalLineId, entry: { tenantId: ctx.tenantId, status: 'POSTED' } },
+  const recon = await prisma.bankReconciliation.findFirst({
+    where: { id: body.reconId, tenantId: ctx.tenantId },
+    include: { paymentAccount: { select: { accountId: true } } },
   })
-  if (!journalLine) return ok({ error: 'JOURNAL_LINE_NOT_FOUND' }, 404)
+  if (!recon) return fail('NOT_FOUND', 'Reconciliation not found', 404)
+  if (recon.status !== 'DRAFT') return fail('BUSINESS_RULE', 'Reconciliation already closed', 422)
+  const line = await prisma.bankReconLine.findFirst({ where: { id: body.lineId, reconId: recon.id } })
+  if (!line) return fail('NOT_FOUND', 'Statement line not found', 404)
+  const journalLine = await prisma.journalLine.findFirst({
+    where: {
+      id: body.journalLineId,
+      accountId: recon.paymentAccount.accountId,
+      entry: { tenantId: ctx.tenantId, status: { in: ['POSTED', 'REVERSED'] } },
+    },
+  })
+  if (!journalLine) return fail('NOT_FOUND', 'Matching journal line not found for this payment account', 404)
   const net = new Prisma.Decimal(journalLine.debit).minus(new Prisma.Decimal(journalLine.credit))
   if (!net.eq(new Prisma.Decimal(line.amount))) {
-    return ok({ error: 'AMOUNT_MISMATCH', glNet: net.toFixed(2), statement: new Prisma.Decimal(line.amount).toFixed(2) }, 422)
+    return fail('BUSINESS_RULE', `Amount mismatch: GL ${net.toFixed(2)} vs statement ${new Prisma.Decimal(line.amount).toFixed(2)}`, 422, {
+      glNet: net.toFixed(2),
+      statement: new Prisma.Decimal(line.amount).toFixed(2),
+    })
   }
   const updated = await prisma.bankReconLine.update({ where: { id: line.id }, data: { matched: true, matchedJournalLineId: journalLine.id } })
   return ok(updated)

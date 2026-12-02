@@ -1,6 +1,5 @@
-import { NextRequest } from 'next/server'
 import { z } from 'zod'
-import { withTenant, ok, parseBody, parseQuery, audit } from '@/server/api'
+import { withTenant, ok, fail, parseBody, parseQuery, audit } from '@/server/api'
 import { requirePermission } from '@/server/auth/session'
 import { prisma } from '@/server/db'
 
@@ -55,9 +54,13 @@ export const POST = withTenant(async (req, ctx) => {
   requirePermission(ctx, 'products.create')
   const body = await parseBody(req, createSchema)
   const exists = await prisma.product.findUnique({ where: { tenantId_code: { tenantId: ctx.tenantId, code: body.code } } })
-  if (exists) return ok({ error: 'CODE_EXISTS' }, 409)
+  if (exists) return fail('CONFLICT', 'Product code already exists', 409)
   const unit = await prisma.unit.findFirst({ where: { id: body.baseUnitId, tenantId: ctx.tenantId } })
-  if (!unit) return ok({ error: 'UNIT_NOT_FOUND' }, 404)
+  if (!unit) return fail('NOT_FOUND', 'Unit not found', 404)
+  if (body.categoryId) {
+    const category = await prisma.productCategory.findFirst({ where: { id: body.categoryId, tenantId: ctx.tenantId } })
+    if (!category) return fail('NOT_FOUND', 'Category not found', 404)
+  }
   const product = await prisma.product.create({
     data: { ...body, tenantId: ctx.tenantId },
     include: { category: true, baseUnit: true },

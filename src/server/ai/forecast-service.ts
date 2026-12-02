@@ -1,10 +1,12 @@
 /**
  * AI Inventory Forecast — statistik deterministik (bukan LLM):
  * permintaan harian (moving average 90 hari dari ledger pengiriman),
- * deviasi standar → safety stock (z=1.65), days of cover, estimasi stockout.
+ * deviasi standar penuh 90 hari (termasuk hari tanpa penjualan = 0) → safety stock (z=1.65),
+ * days of cover, estimasi stockout.
  * LLM (jika dikonfigurasi) hanya menjelaskan hasil angka.
  */
 import { prisma } from '@/server/db'
+import { BusinessError } from '@/server/errors'
 import type { TenantContext } from '@/server/auth/session'
 
 const Z_95 = 1.65
@@ -14,15 +16,16 @@ export async function forecastProduct(ctx: TenantContext, productId: string) {
     where: { id: productId, tenantId: ctx.tenantId },
     select: { id: true, code: true, name: true, minStock: true, reorderPoint: true },
   })
-  if (!product) throw new Error('product not found')
+  if (!product) throw new BusinessError('NOT_FOUND', 'Product not found')
 
   const since = new Date(Date.now() - 90 * 86400_000)
   const movements = await prisma.stockMovement.findMany({
     where: { tenantId: ctx.tenantId, productId, type: 'SALES_DELIVERY', movedAt: { gte: since } },
+    orderBy: { movedAt: 'asc' },
     select: { qty: true, movedAt: true },
   })
 
-  // agregasi per hari
+  // agregasi per hari (kronologis sesuai orderBy movedAt asc)
   const perDay = new Map<string, number>()
   for (const m of movements) {
     const key = m.movedAt.toISOString().slice(0, 10)
@@ -33,19 +36,19 @@ export async function forecastProduct(ctx: TenantContext, productId: string) {
   const totalQty = dayValues.reduce((a, v) => a + v, 0)
   // rata-rata dihitung terhadap 90 hari (hari tanpa penjualan = 0) — demand rate harian jujur
   const avgDaily = totalQty / 90
-  // deviasi standar harian (population, 90 hari window)
-  const variance = dayValues.length > 0
-    ? dayValues.reduce((a, v) => a + (v - avgDaily) ** 2, 0) / 90
-    : 0
+  // deviasi standar harian (population, penuh 90 hari termasuk hari 0 penjualan)
+  const zeroDays = Math.max(0, 90 - observedDays)
+  const sumSq = dayValues.reduce((a, v) => a + (v - avgDaily) ** 2, 0) + zeroDays * (avgDaily ** 2)
+  const variance = observedDays > 0 ? sumSq / 90 : 0
   const stdDaily = Math.sqrt(variance)
 
   const balances = await prisma.stockBalance.findMany({
     where: { tenantId: ctx.tenantId, productId },
-    include: { warehouse: { select: { name: true } } },
+    select: { qtyOnHand: true, qtyReserved: true },
   })
   const totalOnHand = balances.reduce((a, b) => a + Number(b.qtyOnHand), 0)
   const totalReserved = balances.reduce((a, b) => a + Number(b.qtyReserved), 0)
-  const available = totalOnHand - totalReserved
+  const available = Math.max(0, totalOnHand - totalReserved)
 
   const daysOfCover = avgDaily > 0 ? available / avgDaily : null
   const stockoutDate = daysOfCover !== null ? new Date(Date.now() + daysOfCover * 86400_000).toISOString() : null
@@ -60,9 +63,6 @@ export async function forecastProduct(ctx: TenantContext, productId: string) {
     if (last > first * 1.15) trend = 'naik'
     else if (last < first * 0.85) trend = 'turun'
   }
-
-  const incoming = await prisma.stockBalance.count({ where: { tenantId: ctx.tenantId, productId } }) // placeholder kept simple
-  void incoming
 
   const isSlowMover = movements.length === 0
   const recommendation = isSlowMover

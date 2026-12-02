@@ -1,4 +1,3 @@
-import { NextRequest } from 'next/server'
 import { z } from 'zod'
 import { Prisma } from '@prisma/client'
 import { withTenant, ok, parseBody, parseQuery, audit } from '@/server/api'
@@ -66,7 +65,7 @@ const createSchema = z.object({
 
 /** POST create lead (status awal NEW). */
 export const POST = withTenant(async (req, ctx) => {
-  requirePermission(ctx, 'crm.view')
+  requirePermission(ctx, 'sales.order.create')
   const body = await parseBody(req, createSchema)
   const lead = await prisma.lead.create({
     data: {
@@ -93,7 +92,7 @@ const patchSchema = z.object({
 
 /** PATCH transisi status pipeline (WON wajib sudah dikonversi ke customer). */
 export const PATCH = withTenant(async (req, ctx) => {
-  requirePermission(ctx, 'crm.view')
+  requirePermission(ctx, 'sales.order.update')
   const body = await parseBody(req, patchSchema)
   const lead = await prisma.lead.findFirst({ where: { id: body.id, tenantId: ctx.tenantId } })
   if (!lead) throw new BusinessError('NOT_FOUND', 'Lead tidak ditemukan')

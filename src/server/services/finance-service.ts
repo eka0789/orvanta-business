@@ -6,19 +6,21 @@ import { prisma } from '@/server/db'
 
 const PD = Prisma.Decimal
 
-/** Trial balance as of date (posted journals only). */
+/** Trial balance as of date (includes POSTED + REVERSED so reversals net to 0; retains inactive accounts with history). */
 export async function trialBalance(ctx: TenantContext, asOf: Date) {
-  const accounts = await prisma.account.findMany({
-    where: { tenantId: ctx.tenantId, isActive: true },
-    orderBy: { code: 'asc' },
-  })
-  const lines = await prisma.journalLine.findMany({
-    where: {
-      account: { tenantId: ctx.tenantId },
-      entry: { status: 'POSTED', entryDate: { lte: asOf } },
-    },
-    select: { accountId: true, debit: true, credit: true },
-  })
+  const [accounts, lines] = await Promise.all([
+    prisma.account.findMany({
+      where: { tenantId: ctx.tenantId },
+      orderBy: { code: 'asc' },
+    }),
+    prisma.journalLine.findMany({
+      where: {
+        account: { tenantId: ctx.tenantId },
+        entry: { tenantId: ctx.tenantId, status: { in: ['POSTED', 'REVERSED'] }, entryDate: { lte: asOf } },
+      },
+      select: { accountId: true, debit: true, credit: true },
+    }),
+  ])
   const byAccount = new Map<string, { debit: Prisma.Decimal; credit: Prisma.Decimal }>()
   for (const l of lines) {
     const cur = byAccount.get(l.accountId) ?? { debit: new PD(0), credit: new PD(0) }
@@ -27,18 +29,20 @@ export async function trialBalance(ctx: TenantContext, asOf: Date) {
     byAccount.set(l.accountId, cur)
   }
   let totalDebit = new PD(0), totalCredit = new PD(0)
-  const rows = accounts.map((a) => {
-    const agg = byAccount.get(a.id) ?? { debit: new PD(0), credit: new PD(0) }
-    const balance = agg.debit.minus(agg.credit)
-    totalDebit = totalDebit.plus(agg.debit)
-    totalCredit = totalCredit.plus(agg.credit)
-    return {
-      code: a.code, name: a.name, type: a.type,
-      debit: agg.debit.toFixed(2), credit: agg.credit.toFixed(2),
-      balance: balance.toFixed(2),
-      balanceNormal: a.type === 'ASSET' || a.type === 'EXPENSE' ? balance : balance.negated(),
-    }
-  })
+  const rows = accounts
+    .filter((a) => a.isActive || byAccount.has(a.id))
+    .map((a) => {
+      const agg = byAccount.get(a.id) ?? { debit: new PD(0), credit: new PD(0) }
+      const balance = agg.debit.minus(agg.credit)
+      totalDebit = totalDebit.plus(agg.debit)
+      totalCredit = totalCredit.plus(agg.credit)
+      return {
+        code: a.code, name: a.name, type: a.type,
+        debit: agg.debit.toFixed(2), credit: agg.credit.toFixed(2),
+        balance: balance.toFixed(2),
+        balanceNormal: a.type === 'ASSET' || a.type === 'EXPENSE' ? balance : balance.negated(),
+      }
+    })
   if (!totalDebit.eq(totalCredit)) {
     throw new BusinessError('INTERNAL', `Ledger corruption detected: trial balance debit ${totalDebit.toFixed(2)} ≠ credit ${totalCredit.toFixed(2)}`)
   }
@@ -49,7 +53,7 @@ export async function profitAndLoss(ctx: TenantContext, from: Date, to: Date) {
   const lines = await prisma.journalLine.findMany({
     where: {
       account: { tenantId: ctx.tenantId },
-      entry: { status: 'POSTED', entryDate: { gte: from, lte: to } },
+      entry: { tenantId: ctx.tenantId, status: { in: ['POSTED', 'REVERSED'] }, entryDate: { gte: from, lte: to } },
     },
     include: { account: { select: { type: true, code: true, name: true } } },
   })
@@ -148,7 +152,7 @@ export async function apAging(ctx: TenantContext, asOf: Date) {
   const suppliers = new Map<string, { code: string; name: string; total: Prisma.Decimal }>()
   let grandTotal = new PD(0)
   for (const inv of invoices) {
-    const outstanding = D(inv.total).minus(D(inv.paidAmount))
+    const outstanding = D(inv.total).minus(D(inv.paidAmount)).minus(D(inv.returnedAmount ?? 0))
     if (outstanding.lte(0)) continue
     const key = inv.supplierId
     const cur = suppliers.get(key) ?? { code: inv.supplier.code, name: inv.supplier.name, total: new PD(0) }
@@ -186,7 +190,7 @@ export async function cashFlow(ctx: TenantContext, from: Date, to: Date) {
   const lines = await prisma.journalLine.findMany({
     where: {
       accountId: { in: accountIds },
-      entry: { tenantId: ctx.tenantId, status: 'POSTED', entryDate: { gte: from, lte: to } },
+      entry: { tenantId: ctx.tenantId, status: { in: ['POSTED', 'REVERSED'] }, entryDate: { gte: from, lte: to } },
     },
     include: { entry: { select: { code: true, description: true, entryDate: true, sourceType: true } } },
     orderBy: { entry: { entryDate: 'asc' } },

@@ -41,7 +41,7 @@ export const ACCOUNT_MAPPING_KEYS = [
 ] as const
 export type AccountMappingKey = (typeof ACCOUNT_MAPPING_KEYS)[number]
 
-export const APPROVAL_DOC_TYPES = ['PURCHASE_REQUEST', 'STOCK_ADJUSTMENT'] as const
+export const APPROVAL_DOC_TYPES = ['PURCHASE_REQUEST', 'STOCK_ADJUSTMENT', 'EXPENSE'] as const
 
 /** Sum of two decimal strings without float — uses Prisma.Decimal */
 import { Prisma } from '@prisma/client'

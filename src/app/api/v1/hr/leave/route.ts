@@ -1,6 +1,5 @@
-import { NextRequest } from 'next/server'
 import { z } from 'zod'
-import { withTenant, ok, parseBody, parseQuery, audit } from '@/server/api'
+import { withTenant, ok, fail, parseBody, parseQuery, audit } from '@/server/api'
 import { requirePermission } from '@/server/auth/session'
 import { prisma } from '@/server/db'
 import { BusinessError } from '@/server/errors'
@@ -63,7 +62,7 @@ export const POST = withTenant(async (req, ctx) => {
   requirePermission(ctx, 'hr.manage')
   const body = await parseBody(req, createSchema)
   const employee = await prisma.employee.findFirst({ where: { id: body.employeeId, tenantId: ctx.tenantId } })
-  if (!employee) return ok({ error: 'EMPLOYEE_NOT_FOUND' }, 404)
+  if (!employee) return fail('NOT_FOUND', 'Employee not found', 404)
   if (employee.status !== 'ACTIVE') throw new BusinessError('BUSINESS_RULE', 'Karyawan tidak aktif tidak dapat mengajukan cuti')
 
   const start = parseDay(body.startDate)
@@ -92,7 +91,7 @@ export const PUT = withTenant(async (req, ctx) => {
   requirePermission(ctx, 'hr.manage')
   const body = await parseBody(req, decideSchema)
   const leave = await prisma.leaveRequest.findFirst({ where: { id: body.id, tenantId: ctx.tenantId } })
-  if (!leave) return ok({ error: 'NOT_FOUND' }, 404)
+  if (!leave) return fail('NOT_FOUND', 'Leave request not found', 404)
   if (leave.status !== 'PENDING') throw new BusinessError('BUSINESS_RULE', `Pengajuan sudah diputuskan (${leave.status})`)
 
   const updated = await prisma.leaveRequest.update({

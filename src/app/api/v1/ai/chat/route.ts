@@ -1,6 +1,6 @@
-import { NextRequest } from 'next/server'
 import { z } from 'zod'
 import { withTenant, ok, parseBody } from '@/server/api'
+import { requirePermission } from '@/server/auth/session'
 import { prisma } from '@/server/db'
 import { aiChat, getConversation } from '@/server/ai/chat-service'
 import { isAIConfigured } from '@/server/ai/provider'
@@ -18,6 +18,7 @@ export const POST = withTenant(async (req, ctx) => {
 
 /** Riwayat percakapan + status konfigurasi AI untuk UI. */
 export const GET = withTenant(async (req, ctx) => {
+  requirePermission(ctx, 'ai.use')
   const conversationId = new URL(req.url).searchParams.get('conversationId')
   const recent = await prisma.aIConversation.findMany({
     where: { tenantId: ctx.tenantId, userId: ctx.userId },

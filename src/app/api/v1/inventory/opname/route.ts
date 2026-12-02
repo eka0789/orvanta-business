@@ -1,6 +1,5 @@
-import { NextRequest } from 'next/server'
 import { z } from 'zod'
-import { withTenant, ok, parseBody, parseQuery, audit, withIdempotency } from '@/server/api'
+import { withTenant, ok, fail, parseBody, parseQuery, audit, withIdempotency } from '@/server/api'
 import { requirePermission } from '@/server/auth/session'
 import { prisma } from '@/server/db'
 import { applyMovement } from '@/server/services/stock-ledger'
@@ -67,10 +66,10 @@ export const POST = withTenant(async (req, ctx) => {
   requirePermission(ctx, 'inventory.operation')
   const body = await parseBody(req, createSchema)
   const warehouse = await prisma.warehouse.findFirst({ where: { id: body.warehouseId, tenantId: ctx.tenantId } })
-  if (!warehouse) return ok({ error: 'WAREHOUSE_NOT_FOUND' }, 404)
+  if (!warehouse) return fail('NOT_FOUND', 'Warehouse not found', 404)
 
   const productIds = [...new Set(body.lines.map((l) => l.productId))]
-  if (productIds.length !== body.lines.length) return ok({ error: 'DUPLICATE_PRODUCT' }, 422)
+  if (productIds.length !== body.lines.length) return fail('VALIDATION_ERROR', 'Duplicate product in opname lines', 422)
 
   const opnameDate = body.opnameDate ? new Date(body.opnameDate) : new Date()
 
@@ -119,7 +118,7 @@ export const POST = withTenant(async (req, ctx) => {
           include: { lines: true },
         })
 
-        // Terapkan selisih ke ledger + kumpulkan nilai penyesuaian (± diff × avgCost)
+        // Terapkan selisih ke ledger + kumpulkan nilai penyesuaian bertanda (+ in, - out)
         let netValue = D(0)
         for (const line of opname.lines) {
           const diff = D(line.diff)
@@ -130,37 +129,38 @@ export const POST = withTenant(async (req, ctx) => {
             warehouseId: body.warehouseId,
             productId: line.productId,
             qty: diff,
-            unitCost: avgCost, // inbound dinilai pada avg cost berjalan; outbound memakai avg cost berjalan
+            unitCost: avgCost,
             type: diff.greaterThan(0) ? 'ADJUSTMENT_IN' : 'ADJUSTMENT_OUT',
             refType: 'STOCK_OPNAME', refId: opname.id, refNo: code,
             note: `Stock opname ${code}`,
             movedAt: opnameDate,
           })
-          // nilai jurnal memakai avg cost efektif (avgCost lama untuk out, konsisten dengan ledger)
-          netValue = netValue.plus(diff.greaterThan(0)
-            ? diff.times(avgCost.isZero() ? newAvg : avgCost)
-            : newAvg.times(diff.abs()))
+          if (diff.greaterThan(0)) {
+            netValue = netValue.plus(diff.times(avgCost.isZero() ? newAvg : avgCost))
+          } else {
+            netValue = netValue.minus(newAvg.times(diff.abs()))
+          }
         }
 
-        // Jurnal penyesuaian otomatis: net positif → Dr Inventory / Cr Inventory Adjustment
-        if (netValue.greaterThan(0) || netValue.lessThan(0)) {
+        // Jurnal penyesuaian otomatis: net positif → Dr Inventory / Cr Adjustment; net negatif → Dr Adjustment / Cr Inventory
+        const journalValue = netValue.abs().toDecimalPlaces(2)
+        if (journalValue.greaterThan(0)) {
           const accounts = await mapAccounts(tx, ctx.tenantId, ['INVENTORY', 'INVENTORY_ADJUSTMENT'])
-          const value = netValue.abs()
           const entry = await postJournal(tx, ctx, {
             date: opnameDate,
             description: `Stock opname ${code} (${warehouse.code})`,
             sourceType: 'STOCK_OPNAME', sourceId: opname.id,
             lines: netValue.greaterThan(0)
               ? [
-                  { accountId: accounts.INVENTORY, debit: value },
-                  { accountId: accounts.INVENTORY_ADJUSTMENT, credit: value },
+                  { accountId: accounts.INVENTORY, debit: journalValue },
+                  { accountId: accounts.INVENTORY_ADJUSTMENT, credit: journalValue },
                 ]
               : [
-                  { accountId: accounts.INVENTORY_ADJUSTMENT, debit: value },
-                  { accountId: accounts.INVENTORY, credit: value },
+                  { accountId: accounts.INVENTORY_ADJUSTMENT, debit: journalValue },
+                  { accountId: accounts.INVENTORY, credit: journalValue },
                 ],
           })
-          void entry // StockOpname tanpa kolom journalEntryId — jejak via sourceType/sourceId
+          void entry
         }
 
         await audit(ctx, 'POST', 'StockOpname', opname.id, { code, warehouse: warehouse.code, lines: opname.lines.length })

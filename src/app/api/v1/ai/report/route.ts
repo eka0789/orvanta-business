@@ -1,7 +1,8 @@
-import { NextRequest } from 'next/server'
 import { z } from 'zod'
 import { withTenant, ok, parseBody, rateLimit } from '@/server/api'
-import { requireAnyPermission } from '@/server/auth/session'
+import { requirePermission } from '@/server/auth/session'
+import { requireAiQuota } from '@/server/auth/entitlement'
+import { BusinessError } from '@/server/errors'
 import { prisma } from '@/server/db'
 import { profitAndLoss } from '@/server/services/finance-service'
 import { isAIConfigured, chatComplete, AI_SYSTEM_PROMPT } from '@/server/ai/provider'
@@ -14,8 +15,16 @@ const schema = z.object({
 /** AI Report Generator (FR-014): laporan terstruktur dari data aktual (N hari terakhir). */
 export const POST = withTenant(async (req, ctx) => {
   rateLimit(`ai-report:${ctx.tenantId}`, 10, 60_000)
-  requireAnyPermission(ctx, ['sales.view', 'finance.view', 'inventory.view'])
+  requirePermission(ctx, 'ai.use')
+  const tenant = await prisma.tenant.findUnique({ where: { id: ctx.tenantId }, select: { aiEnabled: true } })
+  if (!tenant?.aiEnabled) throw new BusinessError('FORBIDDEN', 'AI dinonaktifkan untuk tenant ini')
+  await requireAiQuota(ctx.tenantId)
+
   const { type, days } = await parseBody(req, schema)
+  if (type === 'financial') requirePermission(ctx, 'finance.view')
+  else if (type === 'inventory') requirePermission(ctx, 'inventory.view')
+  else requirePermission(ctx, 'sales.view')
+
   const from = new Date(Date.now() - days * 86400_000)
   const to = new Date()
 

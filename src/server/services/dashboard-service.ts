@@ -2,7 +2,7 @@ import { Prisma } from '@prisma/client'
 
 import type { TenantContext } from '@/server/auth/session'
 import { prisma } from '@/server/db'
-import { profitAndLoss, trialBalance } from './finance-service'
+import { profitAndLoss } from './finance-service'
 
 const PD = Prisma.Decimal
 
@@ -15,7 +15,7 @@ export function resolveRange(preset: string, customFrom?: string, customTo?: str
   let from: Date, to: Date
   switch (preset) {
     case 'today': from = startOfDay(now); to = now; break
-    case 'yesterday': from = startOfDay(addDays(now, -1)); to = addDays(startOfDay(now), -1); break
+    case 'yesterday': from = startOfDay(addDays(now, -1)); to = new Date(startOfDay(now).getTime() - 1); break
     case 'this_week': from = startOfDay(addDays(now, -6)); to = now; break
     case 'this_month': from = new Date(now.getFullYear(), now.getMonth(), 1); to = now; break
     case 'last_month': {
@@ -33,8 +33,8 @@ export function resolveRange(preset: string, customFrom?: string, customTo?: str
       break
     default: from = new Date(now.getFullYear(), now.getMonth(), 1); to = now
   }
-  const span = to.getTime() - from.getTime()
-  return { from, to, prevFrom: new Date(from.getTime() - span - 86400_000), prevTo: new Date(from.getTime() - 86400_000) }
+  const span = Math.max(to.getTime() - from.getTime(), 1)
+  return { from, to, prevFrom: new Date(from.getTime() - span - 1), prevTo: new Date(from.getTime() - 1) }
 }
 
 function pctChange(current: Prisma.Decimal, previous: Prisma.Decimal): string {
@@ -43,12 +43,16 @@ function pctChange(current: Prisma.Decimal, previous: Prisma.Decimal): string {
 }
 
 export async function dashboardSummary(ctx: TenantContext, range: DashboardRange, branchId?: string, warehouseId?: string) {
-  const tenantWhere = { tenantId: ctx.tenantId, ...(branchId ? { salesOrder: { warehouse: { branchId } } } : {}) }
+  const soBranchWhere = branchId ? { warehouse: { branchId } } : {}
+  const stockWhere = {
+    tenantId: ctx.tenantId,
+    ...(warehouseId ? { warehouseId } : branchId ? { warehouse: { branchId } } : {}),
+  }
 
-  const [pl, plPrev, cashAccounts, arOutstanding, apOutstanding, invValue, lowStock, pendingApprovals, monthly, topProducts, slowProducts, branchPerf, salesCount, salesCountPrev] = await Promise.all([
+  const [pl, plPrev, cashData, arOutstanding, apOutstanding, stockBalances, pendingApprovals, monthly, topProducts, slowProducts, branchPerf, salesCount, salesCountPrev] = await Promise.all([
     profitAndLoss(ctx, range.from, range.to),
     profitAndLoss(ctx, range.prevFrom, range.prevTo),
-    prisma.account.findMany({ where: { tenantId: ctx.tenantId, type: 'ASSET', subtype: { in: ['CASH', 'BANK'] } } }),
+    cashAccountsSummary(ctx),
     prisma.salesInvoice.aggregate({
       _sum: { total: true, paidAmount: true, returnedAmount: true },
       where: { tenantId: ctx.tenantId, status: { in: ['POSTED', 'PARTIALLY_PAID'] } },
@@ -58,32 +62,25 @@ export async function dashboardSummary(ctx: TenantContext, range: DashboardRange
       where: { tenantId: ctx.tenantId, status: { in: ['POSTED', 'PARTIALLY_PAID'] } },
     }),
     prisma.stockBalance.findMany({
-      where: { tenantId: ctx.tenantId, ...(warehouseId ? { warehouseId } : {}) },
-      select: { qtyOnHand: true, avgCost: true },
-    }),
-    prisma.product.count({ where: { tenantId: ctx.tenantId, status: 'ACTIVE' } }).then(async () => {
-      // products below min stock (aggregate on balances joined to product)
-      const balances = await prisma.stockBalance.findMany({
-        where: { tenantId: ctx.tenantId, ...(warehouseId ? { warehouseId } : {}) },
-        select: { productId: true, qtyOnHand: true, product: { select: { code: true, name: true, minStock: true } } },
-      })
-      return balances
-        .filter((b) => new PD(b.qtyOnHand).lessThan(new PD(b.product.minStock)) && new PD(b.product.minStock).greaterThan(0))
-        .map((b) => ({ code: b.product.code, name: b.product.name, onHand: new PD(b.qtyOnHand).toFixed(0), minStock: new PD(b.product.minStock).toFixed(0) }))
+      where: stockWhere,
+      select: { qtyOnHand: true, avgCost: true, product: { select: { code: true, name: true, minStock: true } } },
     }),
     prisma.approvalRequest.count({ where: { tenantId: ctx.tenantId, status: 'PENDING' } }),
     monthlyRevenue(ctx),
     topSellingProducts(ctx, range.from, range.to, 5),
     slowMovingProducts(ctx, 5),
     branchPerformance(ctx, range.from, range.to),
-    prisma.salesOrder.count({ where: { ...tenantWhere, orderDate: { gte: range.from, lte: range.to }, status: { not: 'CANCELLED' } } }),
-    prisma.salesOrder.count({ where: { tenantId: ctx.tenantId, orderDate: { gte: range.prevFrom, lte: range.prevTo }, status: { not: 'CANCELLED' } } }),
+    prisma.salesOrder.count({ where: { tenantId: ctx.tenantId, ...soBranchWhere, orderDate: { gte: range.from, lte: range.to }, status: { not: 'CANCELLED' } } }),
+    prisma.salesOrder.count({ where: { tenantId: ctx.tenantId, ...soBranchWhere, orderDate: { gte: range.prevFrom, lte: range.prevTo }, status: { not: 'CANCELLED' } } }),
   ])
 
-  const cashBalance = await cashBalances(ctx, cashAccounts)
+  const lowStock = stockBalances
+    .filter((b) => new PD(b.qtyOnHand).lessThan(new PD(b.product.minStock)) && new PD(b.product.minStock).greaterThan(0))
+    .map((b) => ({ code: b.product.code, name: b.product.name, onHand: new PD(b.qtyOnHand).toFixed(0), minStock: new PD(b.product.minStock).toFixed(0) }))
+
   const arTotal = new PD(arOutstanding._sum.total ?? 0).minus(new PD(arOutstanding._sum.paidAmount ?? 0)).minus(new PD(arOutstanding._sum.returnedAmount ?? 0))
   const apTotal = new PD(apOutstanding._sum.total ?? 0).minus(new PD(apOutstanding._sum.paidAmount ?? 0)).minus(new PD(apOutstanding._sum.returnedAmount ?? 0))
-  const inventoryValuation = invValue.reduce((a, b) => a.plus(new PD(b.qtyOnHand).times(new PD(b.avgCost))), new PD(0))
+  const inventoryValuation = stockBalances.reduce((a, b) => a.plus(new PD(b.qtyOnHand).times(new PD(b.avgCost))), new PD(0))
 
   return {
     period: { from: range.from.toISOString(), to: range.to.toISOString() },
@@ -91,8 +88,8 @@ export async function dashboardSummary(ctx: TenantContext, range: DashboardRange
     netProfit: pl.netProfit, netProfitPrev: plPrev.netProfit, netProfitChangePercent: pctChange(new PD(pl.netProfit), new PD(plPrev.netProfit)),
     grossMarginPercent: pl.marginPercent,
     operatingExpense: pl.expense,
-    cashBalance: cashBalance.toFixed(2),
-    cashAccounts: await cashAccountsDetail(ctx),
+    cashBalance: cashData.total.toFixed(2),
+    cashAccounts: cashData.accounts,
     outstandingReceivables: arTotal.toFixed(2),
     outstandingPayables: apTotal.toFixed(2),
     inventoryValuation: inventoryValuation.toFixed(2),
@@ -105,24 +102,31 @@ export async function dashboardSummary(ctx: TenantContext, range: DashboardRange
   }
 }
 
-async function cashBalances(ctx: TenantContext, accounts: { id: string }[]) {
-  if (accounts.length === 0) return new PD(0)
-  const lines = await prisma.journalLine.findMany({
-    where: { accountId: { in: accounts.map((a) => a.id) }, entry: { tenantId: ctx.tenantId, status: 'POSTED' } },
-    select: { debit: true, credit: true },
+async function cashAccountsSummary(ctx: TenantContext) {
+  const accounts = await prisma.account.findMany({
+    where: { tenantId: ctx.tenantId, type: 'ASSET', subtype: { in: ['CASH', 'BANK'] } },
+    orderBy: { code: 'asc' },
   })
-  return lines.reduce((a, l) => a.plus(new PD(l.debit)).minus(new PD(l.credit)), new PD(0))
-}
-
-async function cashAccountsDetail(ctx: TenantContext) {
-  const accounts = await prisma.account.findMany({ where: { tenantId: ctx.tenantId, type: 'ASSET', subtype: { in: ['CASH', 'BANK'] } } })
-  const out = []
-  for (const a of accounts) {
-    const lines = await prisma.journalLine.findMany({ where: { accountId: a.id, entry: { tenantId: ctx.tenantId, status: 'POSTED' } }, select: { debit: true, credit: true } })
-    const bal = lines.reduce((x, l) => x.plus(new PD(l.debit)).minus(new PD(l.credit)), new PD(0))
-    out.push({ code: a.code, name: a.name, subtype: a.subtype, balance: bal.toFixed(2) })
+  if (accounts.length === 0) return { total: new PD(0), accounts: [] as { code: string; name: string; subtype: string | null; balance: string }[] }
+  const lines = await prisma.journalLine.findMany({
+    where: {
+      accountId: { in: accounts.map((a) => a.id) },
+      entry: { tenantId: ctx.tenantId, status: { in: ['POSTED', 'REVERSED'] } },
+    },
+    select: { accountId: true, debit: true, credit: true },
+  })
+  const byAcc = new Map<string, Prisma.Decimal>()
+  for (const l of lines) {
+    const net = new PD(l.debit).minus(new PD(l.credit))
+    byAcc.set(l.accountId, (byAcc.get(l.accountId) ?? new PD(0)).plus(net))
   }
-  return out
+  let total = new PD(0)
+  const detail = accounts.map((a) => {
+    const bal = byAcc.get(a.id) ?? new PD(0)
+    total = total.plus(bal)
+    return { code: a.code, name: a.name, subtype: a.subtype, balance: bal.toFixed(2) }
+  })
+  return { total, accounts: detail }
 }
 
 async function monthlyRevenue(ctx: TenantContext) {
@@ -145,41 +149,27 @@ async function monthlyRevenue(ctx: TenantContext) {
 }
 
 async function topSellingProducts(ctx: TenantContext, from: Date, to: Date, limit: number) {
-  const deliveries = await prisma.deliveryOrderItem.findMany({
-    where: {
-      deliveryOrder: { tenantId: ctx.tenantId, status: 'POSTED', deliveryDate: { gte: from, lte: to } },
-    },
-    select: { qty: true, product: { select: { code: true, name: true } }, unitCost: true },
-  })
-  const soItems = await prisma.salesOrderItem.findMany({
-    where: { salesOrder: { tenantId: ctx.tenantId, status: { in: ['CONFIRMED', 'PARTIALLY_DELIVERED', 'COMPLETED'] } } },
-    select: { id: true, price: true, productId: true },
-  })
-  const priceByItem = new Map(soItems.map((i) => [i.id, new PD(i.price)]))
-  const productById = new Map<string, { code: string; name: string }>()
-  const agg = new Map<string, { qty: Prisma.Decimal; value: Prisma.Decimal }>()
   const doItems = await prisma.deliveryOrderItem.findMany({
     where: { deliveryOrder: { tenantId: ctx.tenantId, status: 'POSTED', deliveryDate: { gte: from, lte: to } } },
-    select: { salesOrderItemId: true, productId: true, qty: true },
+    select: {
+      productId: true,
+      qty: true,
+      product: { select: { code: true, name: true } },
+      salesOrderItem: { select: { price: true } },
+    },
   })
+  const agg = new Map<string, { code: string; name: string; qty: Prisma.Decimal; value: Prisma.Decimal }>()
   for (const d of doItems) {
-    const price = priceByItem.get(d.salesOrderItemId) ?? new PD(0)
-    const cur = agg.get(d.productId) ?? { qty: new PD(0), value: new PD(0) }
+    const price = new PD(d.salesOrderItem?.price ?? 0)
+    const cur = agg.get(d.productId) ?? { code: d.product.code, name: d.product.name, qty: new PD(0), value: new PD(0) }
     cur.qty = cur.qty.plus(new PD(d.qty))
     cur.value = cur.value.plus(price.times(new PD(d.qty)))
     agg.set(d.productId, cur)
-    void productById
   }
-  const products = await prisma.product.findMany({
-    where: { tenantId: ctx.tenantId, id: { in: [...agg.keys()] } },
-    select: { id: true, code: true, name: true },
-  })
-  const nameById = new Map(products.map((p) => [p.id, { code: p.code, name: p.name }]))
-  return [...agg.entries()]
-    .map(([pid, v]) => ({ ...(nameById.get(pid) ?? { code: '?', name: '?' }), qtySold: v.qty.toFixed(0), revenue: v.value.toFixed(2) }))
-    .sort((a, b) => Number(b.revenue) - Number(a.revenue))
+  return [...agg.values()]
+    .map((v) => ({ code: v.code, name: v.name, qtySold: Number(v.qty.toFixed(0)), revenue: Number(v.value.toFixed(2)) }))
+    .sort((a, b) => b.revenue - a.revenue)
     .slice(0, limit)
-    .map((x) => ({ ...x, qtySold: Number(x.qtySold), revenue: Number(x.revenue) }))
 }
 
 async function slowMovingProducts(ctx: TenantContext, limit: number) {

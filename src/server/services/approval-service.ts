@@ -8,8 +8,9 @@ type Tx = Prisma.TransactionClient
 
 /**
  * Configurable sequential approval engine.
- * Atomicity: approve/reject run inside caller transaction → no double-approve
+ * Atomicity: approve/reject/return run inside caller transaction → no double-approve
  * (ApprovalAction has @@unique([requestId, level]) as extra guard).
+ * Self-approval is prohibited.
  */
 export async function submitForApproval(tx: Tx, ctx: TenantContext, documentType: string, documentId: string, documentNo: string, amount: Prisma.Decimal) {
   const workflow = await tx.approvalWorkflow.findFirst({
@@ -51,6 +52,16 @@ async function notifyApprovers(tx: Tx, ctx: TenantContext, requestId: string, st
   void requestId
 }
 
+async function updateDocumentStatus(tx: Tx, documentType: string, documentId: string, status: string) {
+  if (documentType === 'PURCHASE_REQUEST') {
+    await tx.purchaseRequest.update({ where: { id: documentId }, data: { status } })
+  } else if (documentType === 'EXPENSE') {
+    await tx.expense.update({ where: { id: documentId }, data: { status } })
+  } else if (documentType === 'STOCK_ADJUSTMENT') {
+    await tx.stockAdjustment.update({ where: { id: documentId }, data: { status } })
+  }
+}
+
 export async function decideApproval(tx: Tx, ctx: TenantContext, requestId: string, action: 'APPROVE' | 'REJECT' | 'RETURN', note?: string) {
   requirePermission(ctx, 'approvals.decide')
 
@@ -60,13 +71,16 @@ export async function decideApproval(tx: Tx, ctx: TenantContext, requestId: stri
   })
   if (!request) throw new BusinessError('NOT_FOUND', 'Approval request not found')
   if (request.status !== 'PENDING') throw new BusinessError('BUSINESS_RULE', `Request already ${request.status}`)
+  if (request.requestedBy === ctx.userId) {
+    throw new BusinessError('FORBIDDEN', 'Pemohon tidak boleh menyetujui atau memutuskan pengajuannya sendiri')
+  }
 
   const step = request.workflow.steps.find((s) => s.level === request.currentLevel)
   if (!step) throw new BusinessError('INTERNAL', 'Current approval step not found')
 
   // approver must hold the configured role
   const membership = await tx.tenantUser.findUnique({ where: { id: ctx.tenantUserId }, include: { roles: { include: { role: true } } } })
-  const hasRole = membership!.roles.some((ur) => ur.role.code === step.approverRoleCode)
+  const hasRole = membership?.roles.some((ur) => ur.role.code === step.approverRoleCode)
   if (!hasRole) throw new BusinessError('FORBIDDEN', `Approver must hold role ${step.approverRoleCode}`)
 
   await tx.approvalAction.create({
@@ -74,16 +88,12 @@ export async function decideApproval(tx: Tx, ctx: TenantContext, requestId: stri
   })
 
   if (action === 'REJECT' || action === 'RETURN') {
+    const finalStatus = action === 'REJECT' ? 'REJECTED' : 'RETURNED'
     await tx.approvalRequest.update({
       where: { id: request.id },
-      data: { status: action === 'REJECT' ? 'REJECTED' : 'PENDING', currentLevel: 1, decidedAt: action === 'REJECT' ? new Date() : undefined },
+      data: { status: finalStatus, decidedAt: new Date() },
     })
-    if (request.documentType === 'PURCHASE_REQUEST') {
-      await tx.purchaseRequest.update({ where: { id: request.documentId }, data: { status: action === 'REJECT' ? 'REJECTED' : 'DRAFT' } })
-    }
-    if (request.documentType === 'EXPENSE') {
-      await tx.expense.update({ where: { id: request.documentId }, data: { status: action === 'REJECT' ? 'REJECTED' : 'DRAFT' } })
-    }
+    await updateDocumentStatus(tx, request.documentType, request.documentId, action === 'REJECT' ? 'REJECTED' : 'DRAFT')
     await tx.notification.create({
       data: {
         tenantId: ctx.tenantId, userId: request.requestedBy, type: 'APPROVAL_DECISION',
@@ -92,7 +102,7 @@ export async function decideApproval(tx: Tx, ctx: TenantContext, requestId: stri
         link: '/approvals',
       },
     })
-    return { status: action === 'REJECT' ? 'REJECTED' : 'RETURNED' }
+    return { status: finalStatus }
   }
 
   // APPROVE → advance level or finish
@@ -108,12 +118,7 @@ export async function decideApproval(tx: Tx, ctx: TenantContext, requestId: stri
   }
 
   await tx.approvalRequest.update({ where: { id: request.id }, data: { status: 'APPROVED', decidedAt: new Date() } })
-  if (request.documentType === 'PURCHASE_REQUEST') {
-    await tx.purchaseRequest.update({ where: { id: request.documentId }, data: { status: 'APPROVED' } })
-  }
-  if (request.documentType === 'EXPENSE') {
-    await tx.expense.update({ where: { id: request.documentId }, data: { status: 'APPROVED' } })
-  }
+  await updateDocumentStatus(tx, request.documentType, request.documentId, 'APPROVED')
   await tx.notification.create({
     data: {
       tenantId: ctx.tenantId, userId: request.requestedBy, type: 'APPROVAL_DECISION',

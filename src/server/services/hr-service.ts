@@ -1,9 +1,8 @@
 import { Prisma } from '@prisma/client'
-import { D, DOC_TYPE } from '@/server/domain/enums'
+import { D } from '@/server/domain/enums'
 import { BusinessError } from '@/server/errors'
 import type { TenantContext } from '@/server/auth/session'
 import { mapAccounts, postJournal, getOpenPeriod } from './journal'
-import { nextDocNumber } from './numbering'
 
 type Tx = Prisma.TransactionClient
 
@@ -26,22 +25,26 @@ function parseComponents(json: string): Component[] {
 export async function generatePayroll(tx: Tx, ctx: TenantContext, year: number, month: number) {
   const existing = await tx.payrollPeriod.findUnique({
     where: { tenantId_year_month: { tenantId: ctx.tenantId, year, month } },
-    include: { payslips: true },
+    include: { payslips: { include: { employee: { select: { code: true, name: true, position: true } } } } },
   })
   if (existing) return existing // idempotent
 
   const employees = await tx.employee.findMany({ where: { tenantId: ctx.tenantId, status: 'ACTIVE' } })
   if (employees.length === 0) throw new BusinessError('BUSINESS_RULE', 'Tidak ada karyawan aktif')
 
-  // FR-010: lembur APPROVED yang belum masuk periode mana pun (anti double-count
-  // via includedInPeriodId) otomatis menjadi komponen 'Overtime' pada payslip.
+  const periodStart = new Date(year, month - 1, 1)
+  const periodEnd = new Date(year, month, 0, 23, 59, 59, 999)
+
+  // FR-010: lembur APPROVED pada periode bulan ini yang belum masuk periode mana pun
   const openOvertime = await tx.overtimeRequest.findMany({
     where: {
       tenantId: ctx.tenantId,
       status: 'APPROVED',
       includedInPeriodId: null,
       employeeId: { in: employees.map((e) => e.id) },
+      date: { gte: periodStart, lte: periodEnd },
     },
+    select: { id: true, employeeId: true, amount: true },
   })
   const overtimeByEmployee = new Map<string, Prisma.Decimal>()
   for (const ot of openOvertime) {
@@ -57,10 +60,13 @@ export async function generatePayroll(tx: Tx, ctx: TenantContext, year: number, 
     const overtime = overtimeByEmployee.get(e.id) ?? new Prisma.Decimal(0)
     const allowances = parseComponents(e.allowancesJson)
       .reduce((a, c) => a.plus(D(c.amount)), new Prisma.Decimal(0))
-      .plus(overtime) // komponen { name: 'Overtime', amount } ikut ke total tunjangan
+      .plus(overtime)
     const deductions = parseComponents(e.deductionsJson).reduce((a, c) => a.plus(D(c.amount)), new Prisma.Decimal(0))
     const gross = D(e.baseSalary).plus(allowances)
     const net = gross.minus(deductions)
+    if (net.lessThan(0)) {
+      throw new BusinessError('BUSINESS_RULE', `Gaji bersih karyawan ${e.code} tidak boleh negatif (gross ${gross.toFixed(2)} < potongan ${deductions.toFixed(2)})`)
+    }
     totalGross = totalGross.plus(gross)
     totalNet = totalNet.plus(net)
     await tx.payslip.create({
@@ -69,13 +75,12 @@ export async function generatePayroll(tx: Tx, ctx: TenantContext, year: number, 
         baseSalary: D(e.baseSalary), allowances, deductions, net,
       },
     })
-    if (overtime.greaterThan(0)) {
-      // tandai lembur karyawan ini sudah masuk periode → tidak dihitung ulang periode berikutnya
-      await tx.overtimeRequest.updateMany({
-        where: { tenantId: ctx.tenantId, employeeId: e.id, status: 'APPROVED', includedInPeriodId: null },
-        data: { includedInPeriodId: period.id },
-      })
-    }
+  }
+  if (openOvertime.length > 0) {
+    await tx.overtimeRequest.updateMany({
+      where: { id: { in: openOvertime.map((o) => o.id) } },
+      data: { includedInPeriodId: period.id },
+    })
   }
   return tx.payrollPeriod.update({
     where: { id: period.id },
@@ -100,12 +105,11 @@ export async function postPayroll(tx: Tx, ctx: TenantContext, periodId: string, 
   const totalDeductions = period.payslips.reduce((a, p) => a.plus(D(p.deductions)), new Prisma.Decimal(0))
   const gross = D(period.totalGross)
   const net = D(period.totalNet)
+  if (net.lessThan(0)) throw new BusinessError('BUSINESS_RULE', 'Total gaji bersih payroll tidak boleh negatif')
 
   const accounts = await mapAccounts(tx, ctx.tenantId, ['SALARY_EXPENSE', 'SALARY_PAYABLE'])
   const periodDate = new Date(period.year, period.month - 1, 28) // akhir bulan periode
-  await getOpenPeriod(tx, ctx.tenantId, periodDate)
 
-  const code = await nextDocNumber(tx, ctx.tenantId, DOC_TYPE.JE)
   const entry = await postJournal(tx, ctx, {
     date: periodDate,
     description: `Payroll ${period.year}-${String(period.month).padStart(2, '0')} (${period.payslips.length} karyawan)`,
@@ -113,22 +117,21 @@ export async function postPayroll(tx: Tx, ctx: TenantContext, periodId: string, 
     sourceId: period.id,
     lines: [
       { accountId: accounts.SALARY_EXPENSE, debit: gross },
-      { accountId: paymentAccount.accountId, credit: net, memo: paymentAccount.name },
+      ...(net.greaterThan(0) ? [{ accountId: paymentAccount.accountId, credit: net, memo: paymentAccount.name }] : []),
       ...(totalDeductions.greaterThan(0) ? [{ accountId: accounts.SALARY_PAYABLE, credit: totalDeductions }] : []),
     ],
   })
 
-  const posted = await tx.payrollPeriod.update({
+  return tx.payrollPeriod.update({
     where: { id: period.id },
     data: { status: 'POSTED', journalEntryId: entry.id, postedAt: new Date() },
     include: { payslips: { include: { employee: { select: { code: true, name: true, position: true } } } } },
   })
-  void code
-  return posted
 }
 
 /**
  * Monthly straight-line depreciation — idempotent per bulan (DepreciationRun unique).
+ * Hanya mendepresiasi aset yang sudah diperoleh s/d akhir bulan periode.
  * Journal: Dr Depreciation Expense / Cr Accumulated Depreciation.
  */
 export async function runDepreciation(tx: Tx, ctx: TenantContext, year: number, month: number) {
@@ -137,12 +140,16 @@ export async function runDepreciation(tx: Tx, ctx: TenantContext, year: number, 
   })
   if (existing) throw new BusinessError('CONFLICT', `Depresiasi ${year}-${String(month).padStart(2, '0')} sudah pernah diposting`)
 
-  const assets = await tx.fixedAsset.findMany({ where: { tenantId: ctx.tenantId, status: 'ACTIVE' } })
-  if (assets.length === 0) throw new BusinessError('BUSINESS_RULE', 'Tidak ada aset tetap aktif')
+  const periodEnd = new Date(year, month, 0, 23, 59, 59, 999)
+  const assets = await tx.fixedAsset.findMany({
+    where: { tenantId: ctx.tenantId, status: 'ACTIVE', acquisitionDate: { lte: periodEnd } },
+  })
+  if (assets.length === 0) throw new BusinessError('BUSINESS_RULE', 'Tidak ada aset tetap aktif untuk periode ini')
 
   const lines: { assetId: string; amount: Prisma.Decimal }[] = []
   let total = new Prisma.Decimal(0)
   for (const a of assets) {
+    if (a.usefulLifeMonths <= 0) continue
     const monthly = D(a.cost).minus(D(a.salvageValue)).div(D(a.usefulLifeMonths)).toDecimalPlaces(2)
     const accumulated = D(a.accumulatedDepreciation)
     const remainingBook = D(a.cost).minus(D(a.salvageValue)).minus(accumulated)

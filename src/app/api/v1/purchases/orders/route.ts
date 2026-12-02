@@ -1,4 +1,3 @@
-import { NextRequest } from 'next/server'
 import { z } from 'zod'
 import { Prisma } from '@prisma/client'
 import { withTenant, ok, parseBody, parseQuery, audit } from '@/server/api'
@@ -7,7 +6,7 @@ import { prisma } from '@/server/db'
 import { requireEntitlement } from '@/server/auth/entitlement'
 import { nextDocNumber } from '@/server/services/numbering'
 import { computeItemTotals, sumTotals } from '@/server/services/doc-math'
-import { createOrderFromRequest, postGoodsReceipt, postSupplierInvoiceFromOrder } from '@/server/services/purchasing-service'
+import { postGoodsReceipt, postSupplierInvoiceFromOrder } from '@/server/services/purchasing-service'
 import { D, DOC_TYPE } from '@/server/domain/enums'
 import { BusinessError } from '@/server/errors'
 
@@ -57,12 +56,17 @@ export const POST = withTenant(async (req, ctx) => {
   const body = await parseBody(req, createSchema)
 
   const po = await prisma.$transaction(async (tx) => {
-    const [supplier, warehouse] = await Promise.all([
+    const uniqueProductIds = [...new Set(body.items.map((i) => i.productId))]
+    const [supplier, warehouse, validProducts] = await Promise.all([
       tx.supplier.findFirst({ where: { id: body.supplierId, tenantId: ctx.tenantId } }),
       tx.warehouse.findFirst({ where: { id: body.warehouseId, tenantId: ctx.tenantId } }),
+      tx.product.findMany({ where: { id: { in: uniqueProductIds }, tenantId: ctx.tenantId }, select: { id: true } }),
     ])
     if (!supplier) throw new BusinessError('NOT_FOUND', 'Supplier not found')
     if (!warehouse) throw new BusinessError('NOT_FOUND', 'Warehouse not found')
+    if (validProducts.length !== uniqueProductIds.length) {
+      throw new BusinessError('NOT_FOUND', 'One or more products not found in this tenant')
+    }
 
     const items = body.items.map((i) => ({ ...i, ...computeItemTotals(i) }))
     const totals = sumTotals(items)
@@ -88,10 +92,9 @@ export const POST = withTenant(async (req, ctx) => {
 
     if (body.fromRequestId) {
       const pr = await tx.purchaseRequest.findFirst({ where: { id: body.fromRequestId, tenantId: ctx.tenantId } })
-      if (pr) {
-        if (pr.status !== 'APPROVED') throw new BusinessError('BUSINESS_RULE', 'Source purchase request must be APPROVED')
-        await tx.purchaseRequest.update({ where: { id: pr.id }, data: { status: 'CONVERTED' } })
-      }
+      if (!pr) throw new BusinessError('NOT_FOUND', 'Source purchase request not found')
+      if (pr.status !== 'APPROVED') throw new BusinessError('BUSINESS_RULE', 'Source purchase request must be APPROVED')
+      await tx.purchaseRequest.update({ where: { id: pr.id }, data: { status: 'CONVERTED' } })
     }
     return created
   })

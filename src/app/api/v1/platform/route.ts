@@ -3,30 +3,12 @@ import { z } from 'zod'
 import { ok, parseBody, audit, fail, renderError } from '@/server/api'
 import { prisma } from '@/server/db'
 import { confirmPlatformPayment } from '@/server/services/billing-service'
-import { revokeAllUserSessions } from '@/server/auth/session'
-
-/** Guard khusus platform admin (bukan tenant context). */
-async function requirePlatformAdmin(): Promise<{ id: string; email: string } | null> {
-  const { cookies } = await import('next/headers')
-  const store = await cookies()
-  const token = store.get('businessos_session')?.value
-  if (!token) return null
-  try {
-    const { jwtVerify } = await import('jose')
-    const secret = new TextEncoder().encode(process.env.AUTH_SECRET || 'dev-secret-change-me')
-    const { payload } = await jwtVerify(token, secret)
-    const user = await prisma.user.findUnique({ where: { id: payload.uid as string } })
-    if (!user || !user.isPlatformAdmin || !user.isActive) return null
-    return { id: user.id, email: user.email }
-  } catch {
-    return null
-  }
-}
+import { getPlatformAdminSession, revokeTenantUserSessions } from '@/server/auth/session'
 
 function platform(handler: (req: NextRequest, admin: { id: string; email: string }) => Promise<NextResponse>) {
   return async (req: NextRequest) => {
     try {
-      const admin = await requirePlatformAdmin()
+      const admin = await getPlatformAdminSession()
       if (!admin) return fail('FORBIDDEN', 'Platform admin only', 403)
       return await handler(req, admin)
     } catch (e) {
@@ -69,7 +51,7 @@ export const PUT = platform(async (req, admin) => {
   await prisma.tenant.update({ where: { id: tenant.id }, data: { status: body.status } })
   if (body.status === 'SUSPENDED') {
     const memberships = await prisma.tenantUser.findMany({ where: { tenantId: tenant.id }, select: { userId: true } })
-    for (const m of memberships) await revokeAllUserSessions(m.userId)
+    for (const m of memberships) await revokeTenantUserSessions(m.userId, tenant.id)
   }
   await audit(null, 'PLATFORM_' + body.status, 'Tenant', tenant.id, { by: admin.email })
   return ok({ updated: true, status: body.status })
@@ -84,5 +66,3 @@ export const POST = platform(async (req, admin) => {
   await audit(null, 'PLATFORM_PAYMENT_CONFIRMED', 'PlatformInvoice', body.invoiceId, { by: admin.email, plan: result.plan })
   return ok(result)
 })
-
-

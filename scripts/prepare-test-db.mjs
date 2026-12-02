@@ -3,11 +3,13 @@ import { execSync } from 'child_process'
 import { existsSync, rmSync } from 'fs'
 
 const dbPath = 'prisma/test.db'
-if (existsSync(dbPath)) rmSync(dbPath)
-if (existsSync(dbPath + '-journal')) rmSync(dbPath + '-journal')
+for (const suffix of ['', '-journal', '-wal', '-shm']) {
+  if (existsSync(dbPath + suffix)) rmSync(dbPath + suffix)
+}
 
-execSync('npx prisma db push --skip-generate --accept-data-loss', {
+const npxCmd = process.platform === 'win32' ? 'npx.cmd' : 'npx'
+execSync(`${npxCmd} prisma db push --skip-generate --accept-data-loss`, {
   stdio: 'inherit',
-  env: { ...process.env, DATABASE_URL: 'file:./prisma/test.db' },
+  env: { ...process.env, DATABASE_URL: 'file:./test.db' },
 })
 console.log('test db ready')

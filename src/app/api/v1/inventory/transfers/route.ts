@@ -1,6 +1,5 @@
-import { NextRequest } from 'next/server'
 import { z } from 'zod'
-import { withTenant, ok, parseBody, parseQuery, audit } from '@/server/api'
+import { withTenant, ok, fail, parseBody, parseQuery, audit } from '@/server/api'
 import { requirePermission } from '@/server/auth/session'
 import { prisma } from '@/server/db'
 import { applyMovement } from '@/server/services/stock-ledger'
@@ -46,7 +45,7 @@ const createSchema = z.object({
 export const POST = withTenant(async (req, ctx) => {
   requirePermission(ctx, 'inventory.operation')
   const body = await parseBody(req, createSchema)
-  if (body.fromWarehouseId === body.toWarehouseId) return ok({ error: 'SAME_WAREHOUSE' }, 422)
+  if (body.fromWarehouseId === body.toWarehouseId) return fail('VALIDATION_ERROR', 'Source and destination warehouses must differ', 422)
 
   const transfer = await prisma.$transaction(async (tx) => {
     const [fromW, toW] = await Promise.all([

@@ -38,12 +38,19 @@ export const AI_TOOLS: ToolDef[] = [
     keywords: ['omzet', 'pendapatan', 'revenue', 'penjualan berapa', 'laba', 'profit', 'untung', 'rugi', 'margin'],
     args: rangeArgs,
     execute: async (ctx, args) => {
-      requireAnyPermission(ctx, ['finance.view', 'sales.view', 'dashboard.view'])
+      requireAnyPermission(ctx, ['finance.view', 'sales.view'])
       const { days } = z.parse(rangeArgs, args)
       const { from, to } = lastDays(days)
       const span = to.getTime() - from.getTime()
       const prev = await profitAndLoss(ctx, new Date(from.getTime() - span), from)
       const cur = await profitAndLoss(ctx, from, to)
+      if (!ctx.permissions.has('finance.view')) {
+        return {
+          periode: { from: from.toISOString(), to: to.toISOString() },
+          sekarang: { from: cur.from, to: cur.to, revenue: cur.revenue, revenueRows: cur.revenueRows },
+          periodeSebelumnya: { revenue: prev.revenue },
+        }
+      }
       return { periode: { from: from.toISOString(), to: to.toISOString() }, sekarang: cur, periodeSebelumnya: { revenue: prev.revenue, netProfit: prev.netProfit } }
     },
   },
@@ -57,7 +64,7 @@ export const AI_TOOLS: ToolDef[] = [
       const accounts = await prisma.account.findMany({ where: { tenantId: ctx.tenantId, type: 'ASSET', subtype: { in: ['CASH', 'BANK'] } } })
       const out = []
       for (const a of accounts) {
-        const lines = await prisma.journalLine.findMany({ where: { accountId: a.id, entry: { tenantId: ctx.tenantId, status: 'POSTED' } }, select: { debit: true, credit: true } })
+        const lines = await prisma.journalLine.findMany({ where: { accountId: a.id, entry: { tenantId: ctx.tenantId, status: { in: ['POSTED', 'REVERSED'] } } }, select: { debit: true, credit: true } })
         const bal = lines.reduce((x, l) => x.plus(new PD(l.debit)).minus(new PD(l.credit)), new PD(0))
         out.push({ akun: a.name, kode: a.code, saldo: bal.toFixed(2) })
       }

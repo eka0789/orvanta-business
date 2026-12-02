@@ -1,11 +1,10 @@
-import { NextRequest } from 'next/server'
 import { z } from 'zod'
 import { withTenant, ok, parseBody } from '@/server/api'
 import { requirePermission } from '@/server/auth/session'
 import { prisma } from '@/server/db'
 import { Prisma } from '@prisma/client'
 
-/** Konsolidasi multi-company (FR-002 Enterprise): agregat jurnal terposting per perusahaan. */
+/** Konsolidasi multi-company (FR-002 Enterprise): agregat jurnal terposting (+ reversed) per perusahaan. */
 export const POST = withTenant(async (req, ctx) => {
   requirePermission(ctx, 'finance.view')
   const body = await parseBody(req, z.object({ from: z.string(), to: z.string() }))
@@ -15,10 +14,19 @@ export const POST = withTenant(async (req, ctx) => {
   const out = []
   let totalRevenue = new Prisma.Decimal(0)
   let totalExpense = new Prisma.Decimal(0)
-  for (const c of companies) {
+  for (let idx = 0; idx < companies.length; idx++) {
+    const c = companies[idx]
+    const companyFilter = idx === 0
+      ? { OR: [{ companyId: c.id }, { companyId: null }] }
+      : { companyId: c.id }
     const lines = await prisma.journalLine.findMany({
       where: {
-        entry: { tenantId: ctx.tenantId, status: 'POSTED', entryDate: { gte: from, lte: to }, companyId: c.id },
+        entry: {
+          tenantId: ctx.tenantId,
+          status: { in: ['POSTED', 'REVERSED'] },
+          entryDate: { gte: from, lte: to },
+          ...companyFilter,
+        },
       },
       include: { account: { select: { type: true } } },
     })

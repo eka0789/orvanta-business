@@ -84,13 +84,13 @@ describe('Prompt injection defenses', () => {
     }
   })
 
-  it('write tools require explicit executeAction call (never implicit from chat)', () => {
+  it('write tools require explicit executeAction call (never implicit from chat)', async () => {
     // findWriteIntent hanya mengembalikan definisi; eksekusi butuh executeWriteAction(ctx, name, args) + confirm:true di endpoint
     const write = findWriteIntent('buatkan pr restock')
     expect(write).not.toBeNull()
     expect(typeof write!.execute).toBe('function')
     // tidak ada efek samping yang terjadi hanya dengan deteksi intent
-    expect(prisma.purchaseRequest.count()).resolves.toBe(0)
+    await expect(prisma.purchaseRequest.count()).resolves.toBe(0)
   })
 
   it('tool execution stays tenant-scoped under injection-style messages', async () => {

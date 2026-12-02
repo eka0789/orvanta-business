@@ -1,6 +1,5 @@
-import { NextRequest } from 'next/server'
 import { z } from 'zod'
-import { withTenant, ok, parseBody, parseQuery, audit } from '@/server/api'
+import { withTenant, ok, fail, parseBody, parseQuery, audit } from '@/server/api'
 import { requirePermission } from '@/server/auth/session'
 import { prisma } from '@/server/db'
 import { D } from '@/server/domain/enums'
@@ -52,7 +51,7 @@ export const GET = withTenant(async (req, ctx) => {
 
 const createSchema = z.object({
   employeeId: z.string(),
-  date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Format tanggal harus YYYY-MM-DD'),
+  date: z.string().regex(DATE_RE, 'Format tanggal harus YYYY-MM-DD'),
   hours: z.number().positive().max(24),
   ratePerHour: z.number().nonnegative(),
   reason: z.string().max(300).optional().nullable(),
@@ -63,7 +62,7 @@ export const POST = withTenant(async (req, ctx) => {
   requirePermission(ctx, 'hr.manage')
   const body = await parseBody(req, createSchema)
   const employee = await prisma.employee.findFirst({ where: { id: body.employeeId, tenantId: ctx.tenantId } })
-  if (!employee) return ok({ error: 'EMPLOYEE_NOT_FOUND' }, 404)
+  if (!employee) return fail('NOT_FOUND', 'Employee not found', 404)
   if (employee.status !== 'ACTIVE') throw new BusinessError('BUSINESS_RULE', 'Karyawan tidak aktif tidak dapat mengajukan lembur')
 
   const hours = D(body.hours)
@@ -90,7 +89,7 @@ export const PUT = withTenant(async (req, ctx) => {
   requirePermission(ctx, 'hr.manage')
   const body = await parseBody(req, decideSchema)
   const ot = await prisma.overtimeRequest.findFirst({ where: { id: body.id, tenantId: ctx.tenantId } })
-  if (!ot) return ok({ error: 'NOT_FOUND' }, 404)
+  if (!ot) return fail('NOT_FOUND', 'Overtime request not found', 404)
   if (ot.status !== 'PENDING') throw new BusinessError('BUSINESS_RULE', `Pengajuan sudah diputuskan (${ot.status})`)
 
   const updated = await prisma.overtimeRequest.update({

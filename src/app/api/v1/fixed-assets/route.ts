@@ -1,6 +1,5 @@
-import { NextRequest } from 'next/server'
 import { z } from 'zod'
-import { withTenant, ok, parseBody, parseQuery, audit } from '@/server/api'
+import { withTenant, ok, fail, parseBody, parseQuery, audit } from '@/server/api'
 import { requirePermission } from '@/server/auth/session'
 import { prisma } from '@/server/db'
 import { runDepreciation } from '@/server/services/hr-service'
@@ -34,7 +33,7 @@ export const POST = withTenant(async (req, ctx) => {
   requirePermission(ctx, 'finance.journal.create')
   const body = await parseBody(req, createSchema)
   const exists = await prisma.fixedAsset.findUnique({ where: { tenantId_code: { tenantId: ctx.tenantId, code: body.code } } })
-  if (exists) return ok({ error: 'CODE_EXISTS' }, 409)
+  if (exists) return fail('CONFLICT', 'Fixed asset code already exists', 409)
   const asset = await prisma.fixedAsset.create({
     data: { tenantId: ctx.tenantId, ...body, acquisitionDate: new Date(body.acquisitionDate), createdBy: ctx.userId },
   })

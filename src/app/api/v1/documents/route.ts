@@ -61,7 +61,7 @@ export const DELETE = withTenant(async (req, ctx) => {
     where: { id: q.id, tenantId: ctx.tenantId },
     select: { id: true, title: true },
   })
-  if (!existing) return ok({ error: 'NOT_FOUND' }, 404)
+  if (!existing) return fail('NOT_FOUND', 'Document not found', 404)
   await prisma.knowledgeDocument.delete({ where: { id: existing.id } }) // chunks ikut terhapus (cascade)
   await audit(ctx, 'DELETE', 'KnowledgeDocument', existing.id, { title: existing.title })
   return ok({ deleted: true })

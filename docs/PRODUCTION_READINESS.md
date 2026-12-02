@@ -33,7 +33,7 @@ Tanggal: 2026-11-28 · Build: production standalone (exit 0) · Environment uji:
 ## 4. Operasional
 - Docker compose (app standalone, postgres, redis, nginx rate-limit, backup harian retensi 14 hari)
 - CI: lint, tsc, vitest, build, smoke terhadap server start
-- Migrasi: baseline `prisma migrate` (1807 baris SQL, marked applied); lanjutan via `migrate dev/deploy`
+- Migrasi: baseline `prisma/migrations/20261128000000_baseline` menggunakan DDL SQLite untuk dev/pilot lokal. Untuk deployment produksi PostgreSQL (`docker-compose.yml`), `Dockerfile` mendukung `ARG DB_PROVIDER=postgresql` yang mengganti datasource menjadi `postgresql` saat build, lalu inisialisasi skema dijalankan via `docker compose exec app node node_modules/prisma/build/index.js db push` (atau generate ulang baseline migration di target PostgreSQL sebelum `migrate deploy`).
 - Health check container; **monitoring/alerting eksternal belum terpasang** (rekomendasi: Sentry + Prometheus sebelum go-live publik)
 
 ## 5. Batasan & syarat pilot (jujur)
@@ -41,7 +41,7 @@ Tanggal: 2026-11-28 · Build: production standalone (exit 0) · Environment uji:
 2. Monitoring/alerting + backup restore drill wajib sebelum tenant berbayar.
 3. Review kepatuhan (UU PDP, pajak, akuntansi) oleh profesional — PRD NFR-006.
 4. Industry Pack B–F dan multi-company konsolidasi lanjutan belum ada (framework siap).
-5. MFA enrolment via API tersedia (`/auth/mfa` GET/POST/DELETE, RFC 6238); UI enrolment & halaman reset-password frontend belum dibuat (alur API teruji).
+5. MFA challenge login (`/login`) & halaman reset-password (`/reset-password`) sudah tersedia di frontend; enrolment MFA tersedia via API (`/auth/mfa` GET/POST/DELETE, RFC 6238).
 6. Email provider CONSOLE (dev) — pasang SMTP/gateway sebelum reset-password berfungsi nyata bagi user.
 
 ## 6. Keputusan

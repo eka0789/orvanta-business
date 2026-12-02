@@ -1,10 +1,19 @@
 'use client'
 
-/** Generate & unduh CSV (delimiter titik-koma, aman Excel id-ID). */
+/** Netralisasi formula injection (=, +, -, @, tab, CR) sebelum diekspor ke Excel/CSV. */
+export function sanitizeSpreadsheetCell(v: string | number | null | undefined): string {
+  if (v === null || v === undefined) return ''
+  if (typeof v === 'number') return String(v)
+  const s = String(v)
+  if (/^[=+\-@\t\r]/.test(s)) return `'${s}`
+  return s
+}
+
+/** Generate & unduh CSV (delimiter titik-koma, aman Excel id-ID, bebas formula injection). */
 export function exportCsv(filename: string, headers: string[], rows: (string | number | null | undefined)[][]) {
   const esc = (v: string | number | null | undefined) => {
-    const s = v === null || v === undefined ? '' : String(v)
-    return `"${s.replaceAll('"', '""')}"`
+    const safe = sanitizeSpreadsheetCell(v)
+    return `"${safe.replaceAll('"', '""')}"`
   }
   const csv = [headers.map(esc).join(';'), ...rows.map((r) => r.map(esc).join(';'))].join('\r\n')
   // BOM agar Excel mengenali UTF-8
@@ -16,5 +25,5 @@ export function exportCsv(filename: string, headers: string[], rows: (string | n
   document.body.appendChild(a)
   a.click()
   a.remove()
-  URL.revokeObjectURL(url)
+  setTimeout(() => URL.revokeObjectURL(url), 1000)
 }

@@ -1,6 +1,5 @@
-import { NextRequest } from 'next/server'
 import { z } from 'zod'
-import { withTenant, ok, parseBody, parseQuery, audit } from '@/server/api'
+import { withTenant, ok, fail, parseBody, parseQuery, audit } from '@/server/api'
 import { requirePermission } from '@/server/auth/session'
 import { prisma } from '@/server/db'
 
@@ -26,7 +25,7 @@ export const POST = withTenant(async (req, ctx) => {
   requirePermission(ctx, 'settings.manage')
   const body = await parseBody(req, createSchema)
   const exists = await prisma.department.findUnique({ where: { tenantId_code: { tenantId: ctx.tenantId, code: body.code } } })
-  if (exists) return ok({ error: 'CODE_EXISTS' }, 409)
+  if (exists) return fail('CONFLICT', 'Department code already exists', 409)
   const dept = await prisma.department.create({ data: { tenantId: ctx.tenantId, code: body.code, name: body.name } })
   await audit(ctx, 'CREATE', 'Department', dept.id, { code: dept.code })
   return ok(dept, 201)
@@ -38,7 +37,7 @@ export const PATCH = withTenant(async (req, ctx) => {
   requirePermission(ctx, 'settings.manage')
   const body = await parseBody(req, patchSchema)
   const dept = await prisma.department.findFirst({ where: { id: body.id, tenantId: ctx.tenantId } })
-  if (!dept) return ok({ error: 'NOT_FOUND' }, 404)
+  if (!dept) return fail('NOT_FOUND', 'Department not found', 404)
   const updated = await prisma.department.update({ where: { id: dept.id }, data: { name: body.name, isActive: body.isActive } })
   await audit(ctx, 'UPDATE', 'Department', dept.id)
   return ok(updated)

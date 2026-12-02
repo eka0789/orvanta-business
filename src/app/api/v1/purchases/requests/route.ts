@@ -1,4 +1,3 @@
-import { NextRequest } from 'next/server'
 import { z } from 'zod'
 import { withTenant, ok, parseBody, parseQuery, audit } from '@/server/api'
 import { requirePermission } from '@/server/auth/session'
@@ -18,14 +17,32 @@ export const GET = withTenant(async (req, ctx) => {
   requirePermission(ctx, 'purchasing.view')
   const q = parseQuery(req, listQuery)
   const where = { tenantId: ctx.tenantId, ...(q.status ? { status: q.status } : {}) }
-  const [total, items] = await Promise.all([
+  const [total, rawItems] = await Promise.all([
     prisma.purchaseRequest.count({ where }),
     prisma.purchaseRequest.findMany({
       where, orderBy: { createdAt: 'desc' },
       skip: (q.page - 1) * q.pageSize, take: q.pageSize,
-      include: { branch: { select: { code: true, name: true } }, items: { include: { product: { select: { code: true, name: true } } } }, approvalRequests: { select: { id: true, status: true, currentLevel: true } } },
+      include: { branch: { select: { code: true, name: true } }, items: { include: { product: { select: { code: true, name: true } } } } },
     }),
   ])
+  const prIds = rawItems.map((i) => i.id)
+  const approvals = prIds.length > 0
+    ? await prisma.approvalRequest.findMany({
+        where: { tenantId: ctx.tenantId, documentType: 'PURCHASE_REQUEST', documentId: { in: prIds } },
+        orderBy: { createdAt: 'desc' },
+        select: { id: true, documentId: true, status: true, currentLevel: true },
+      })
+    : []
+  const approvalsByPr = new Map<string, { id: string; status: string; currentLevel: number }[]>()
+  for (const a of approvals) {
+    const list = approvalsByPr.get(a.documentId) ?? []
+    list.push({ id: a.id, status: a.status, currentLevel: a.currentLevel })
+    approvalsByPr.set(a.documentId, list)
+  }
+  const items = rawItems.map((pr) => ({
+    ...pr,
+    approvalRequests: approvalsByPr.get(pr.id) ?? [],
+  }))
   return ok({ items, pagination: { page: q.page, pageSize: q.pageSize, total } })
 })
 
@@ -41,8 +58,15 @@ export const POST = withTenant(async (req, ctx) => {
   const body = await parseBody(req, createSchema)
 
   const result = await prisma.$transaction(async (tx) => {
-    const branch = await tx.branch.findFirst({ where: { id: body.branchId, tenantId: ctx.tenantId } })
+    const uniqueProductIds = [...new Set(body.items.map((i) => i.productId))]
+    const [branch, validProducts] = await Promise.all([
+      tx.branch.findFirst({ where: { id: body.branchId, tenantId: ctx.tenantId } }),
+      tx.product.findMany({ where: { id: { in: uniqueProductIds }, tenantId: ctx.tenantId }, select: { id: true } }),
+    ])
     if (!branch) throw new BusinessError('NOT_FOUND', 'Branch not found')
+    if (validProducts.length !== uniqueProductIds.length) {
+      throw new BusinessError('NOT_FOUND', 'One or more products not found in this tenant')
+    }
     const code = await nextDocNumber(tx, ctx.tenantId, DOC_TYPE.PR)
     const estimatedTotal = body.items.reduce((a, i) => a.plus(D(i.qty).times(D(i.estPrice))), D(0)).toDecimalPlaces(2)
     const pr = await tx.purchaseRequest.create({

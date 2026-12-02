@@ -18,17 +18,18 @@ export interface PostJournalInput {
   description: string
   sourceType: string
   sourceId?: string
+  companyId?: string | null
   lines: JournalLineInput[]
 }
 
 /**
  * Double-entry journal poster (ADR-004: immutable once posted).
  * Rules enforced:
- *  - ≥ 2 lines, every line has exactly one of debit/credit > 0
+ *  - ≥ 2 lines, every line has non-negative amounts and exactly one of debit/credit > 0
  *  - Σdebit == Σcredit (balance)
  *  - accounts must belong to the tenant and be postable
  *  - fiscal period must be OPEN
- *  - duplicate posting prevention via unique document code + source ref
+ *  - companyId defaults to the tenant's primary company for multi-company consolidation
  */
 export async function postJournal(tx: Tx, ctx: TenantContext, input: PostJournalInput) {
   const lines = input.lines.map((l) => ({
@@ -40,11 +41,8 @@ export async function postJournal(tx: Tx, ctx: TenantContext, input: PostJournal
 
   if (lines.length < 2) throw new BusinessError('BUSINESS_RULE', 'Journal entry needs at least 2 lines')
   for (const l of lines) {
-    if (l.debit.isZero() === l.credit.isZero()) {
-      // XOR: exactly one side must be non-zero
-      if (!(l.debit.greaterThan(0) !== l.credit.greaterThan(0))) {
-        throw new BusinessError('BUSINESS_RULE', 'Each journal line must have exactly one of debit or credit greater than 0')
-      }
+    if (l.debit.lt(0) || l.credit.lt(0) || (l.debit.gt(0) === l.credit.gt(0))) {
+      throw new BusinessError('BUSINESS_RULE', 'Each journal line must have non-negative amounts with exactly one of debit or credit greater than 0')
     }
   }
 
@@ -64,12 +62,23 @@ export async function postJournal(tx: Tx, ctx: TenantContext, input: PostJournal
     throw new BusinessError('BUSINESS_RULE', 'Journal references a non-postable (header) account')
   }
 
+  let companyId: string | null = null
+  if (input.companyId) {
+    const company = await tx.company.findFirst({ where: { id: input.companyId, tenantId: ctx.tenantId }, select: { id: true } })
+    if (!company) throw new BusinessError('NOT_FOUND', 'Company not found in this tenant')
+    companyId = company.id
+  } else {
+    const primary = await tx.company.findFirst({ where: { tenantId: ctx.tenantId }, orderBy: { id: 'asc' }, select: { id: true } })
+    companyId = primary?.id ?? null
+  }
+
   const period = await getOpenPeriod(tx, ctx.tenantId, input.date)
 
   const code = await nextDocNumber(tx, ctx.tenantId, DOC_TYPE.JE)
   const entry = await tx.journalEntry.create({
     data: {
       tenantId: ctx.tenantId,
+      companyId,
       code,
       entryDate: input.date,
       periodId: period.id,
@@ -107,6 +116,7 @@ export async function reverseJournal(tx: Tx, ctx: TenantContext, entryId: string
     description: `Reversal of ${entry.code}: ${reason}`,
     sourceType: 'REVERSAL',
     sourceId: entry.id,
+    companyId: entry.companyId,
     lines: entry.lines.map((l) => ({ accountId: l.accountId, debit: l.credit, credit: l.debit, memo: `Reversal ${l.memo ?? ''}` })),
   })
 

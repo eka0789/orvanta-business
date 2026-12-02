@@ -150,7 +150,7 @@ export default function HrOperationsPage() {
 
       {employeesError && <div className="mb-4"><ErrorState message={employeesError.message} onRetry={employeesRefetch} /></div>}
 
-      {tab === 'attendance' && <AttendanceSection canManage={canManage} employees={employees} />}
+      {tab === 'attendance' && <AttendanceSection canManage={canManage} />}
       {tab === 'leave' && <LeaveSection canManage={canManage} employees={employees} />}
       {tab === 'overtime' && <OvertimeSection canManage={canManage} employees={employees} />}
     </div>
@@ -158,7 +158,7 @@ export default function HrOperationsPage() {
 }
 
 // ─────────────────────────── Absensi ───────────────────────────
-function AttendanceSection({ canManage, employees }: { canManage: boolean; employees: EmployeeLite[] }) {
+function AttendanceSection({ canManage }: { canManage: boolean }) {
   const toast = useToast()
   const qc = useQueryClient()
   const [attDate, setAttDate] = useState(todayISO())

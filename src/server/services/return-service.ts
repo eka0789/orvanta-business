@@ -21,11 +21,11 @@ export interface SalesReturnInput {
 /**
  * Sales return (credit note) terhadap invoice terposting.
  * Aturan:
- *  - qty per baris ≤ (qty invoice − sudah diretur)
- *  - total retur ≤ outstanding invoice (total − dibayar − diretur) → AR tidak pernah negatif;
- *    invoice lunas penuh → ditolak, gunakan proses refund (backlog)
- *  - stok masuk kembali (SALES_RETURN) @ WAC; jurnal seimbang satu entry:
- *    Dr Revenue + Dr TaxOut + Dr Inventory / Cr AR + Cr COGS
+ *  - qty per baris ≤ (qty invoice − sudah diretur), duplikat invoiceItemId ditolak
+ *  - warehouseId wajib milik tenant
+ *  - total retur ≤ outstanding invoice (total − dibayar − diretur)
+ *  - stok masuk kembali (SALES_RETURN) @ WAC (skip SERVICE); jurnal seimbang satu entry:
+ *    Dr Revenue (+ Dr TaxOut + Dr Inventory) / Cr AR (+ Cr COGS)
  */
 export async function postSalesReturn(tx: Tx, ctx: TenantContext, input: SalesReturnInput) {
   const invoice = await tx.salesInvoice.findFirst({
@@ -39,20 +39,28 @@ export async function postSalesReturn(tx: Tx, ctx: TenantContext, input: SalesRe
   if (!['POSTED', 'PARTIALLY_PAID'].includes(invoice.status)) {
     throw new BusinessError('BUSINESS_RULE', `Only POSTED/PARTIALLY_PAID invoices can be returned (current: ${invoice.status})`)
   }
+  if (!input.lines.length) throw new BusinessError('VALIDATION_ERROR', 'Return lines cannot be empty')
 
   const warehouseId = input.warehouseId ?? invoice.salesOrder?.warehouseId
   if (!warehouseId) throw new BusinessError('VALIDATION_ERROR', 'warehouseId required (invoice has no sales order)')
+  const warehouse = await tx.warehouse.findFirst({ where: { id: warehouseId, tenantId: ctx.tenantId } })
+  if (!warehouse) throw new BusinessError('NOT_FOUND', 'Warehouse not found in this tenant')
 
   const outstanding = D(invoice.total).minus(D(invoice.paidAmount)).minus(D(invoice.returnedAmount))
   if (outstanding.lte(0)) {
     throw new BusinessError('BUSINESS_RULE', 'Invoice fully settled — returns require an outstanding balance (refund flow is a backlog)')
   }
 
-  // validasi per baris + hitung nilai retur dari harga invoice (net + pajak)
   let returnNet = new Prisma.Decimal(0)
   let returnTax = new Prisma.Decimal(0)
+  const seenItemIds = new Set<string>()
   const lineData: { invoiceItemId: string; productId: string; qty: Prisma.Decimal; net: Prisma.Decimal; tax: Prisma.Decimal; total: Prisma.Decimal }[] = []
+
   for (const l of input.lines) {
+    if (seenItemIds.has(l.invoiceItemId)) {
+      throw new BusinessError('VALIDATION_ERROR', `Duplicate invoiceItemId in return lines: ${l.invoiceItemId}`)
+    }
+    seenItemIds.add(l.invoiceItemId)
     const item = invoice.items.find((i) => i.id === l.invoiceItemId)
     if (!item) throw new BusinessError('NOT_FOUND', `Invoice item not found: ${l.invoiceItemId}`)
     const qty = D(l.qty)
@@ -61,15 +69,6 @@ export async function postSalesReturn(tx: Tx, ctx: TenantContext, input: SalesRe
     const returnable = D(item.qty).minus(alreadyReturned)
     if (qty.greaterThan(returnable)) {
       throw new BusinessError('BUSINESS_RULE', `Return qty ${qty.toFixed(2)} exceeds returnable ${returnable.toFixed(2)} for ${item.product.code}`)
-    }
-    if (item.product.type === 'SERVICE') {
-      // jasa tidak bergerakkan stok tapi tetap reversi pendapatan
-      const net = D(item.subtotal).times(qty).div(D(item.qty)).toDecimalPlaces(2)
-      const tax = D(item.taxAmount).times(qty).div(D(item.qty)).toDecimalPlaces(2)
-      returnNet = returnNet.plus(net)
-      returnTax = returnTax.plus(tax)
-      lineData.push({ invoiceItemId: item.id, productId: item.productId, qty, net, tax, total: net.plus(tax) })
-      continue
     }
     const net = D(item.subtotal).times(qty).div(D(item.qty)).toDecimalPlaces(2)
     const tax = D(item.taxAmount).times(qty).div(D(item.qty)).toDecimalPlaces(2)
@@ -113,9 +112,13 @@ export async function postSalesReturn(tx: Tx, ctx: TenantContext, input: SalesRe
     await tx.salesReturnItem.update({ where: { id: item.id }, data: { unitCost: newAvg } })
     stockValue = stockValue.plus(newAvg.times(D(item.qty)))
   }
+  stockValue = stockValue.toDecimalPlaces(2)
 
-  // jurnal: Dr Revenue + TaxOut + Inventory / Cr AR + COGS
-  const accounts = await mapAccounts(tx, ctx.tenantId, ['AR', 'SALES_REVENUE', 'TAX_OUT', 'INVENTORY', 'COGS'])
+  // jurnal: Dr Revenue (+ TaxOut + Inventory) / Cr AR (+ COGS)
+  const keys = ['AR', 'SALES_REVENUE']
+  if (returnTax.greaterThan(0)) keys.push('TAX_OUT')
+  if (stockValue.greaterThan(0)) keys.push('INVENTORY', 'COGS')
+  const accounts = await mapAccounts(tx, ctx.tenantId, keys)
   const lines = [
     { accountId: accounts.SALES_REVENUE, debit: returnNet, memo: `Sales return ${code}` },
     ...(returnTax.greaterThan(0) ? [{ accountId: accounts.TAX_OUT, debit: returnTax }] : []),
@@ -147,12 +150,11 @@ export async function postSalesReturn(tx: Tx, ctx: TenantContext, input: SalesRe
     data: { returnedAmount: newReturned, status: newStatus },
   })
 
-  const posted = await tx.salesReturn.update({
+  return tx.salesReturn.update({
     where: { id: ret.id },
     data: { status: 'POSTED', journalEntryId: entry.id },
     include: { items: { include: { product: { select: { code: true, name: true } } } } },
   })
-  return posted
 }
 
 export interface PurchaseReturnInput {
@@ -163,7 +165,7 @@ export interface PurchaseReturnInput {
   lines: ReturnLineInput[]
 }
 
-/** Retur pembelian: stok keluar @ WAC; Dr AP / Cr Inventory + TaxIn + selisih ke Inventory Adjustment. */
+/** Retur pembelian: stok keluar @ WAC (skip SERVICE); Dr AP / Cr Inventory (bila > 0) + TaxIn + selisih ke Inventory Adjustment. */
 export async function postPurchaseReturn(tx: Tx, ctx: TenantContext, input: PurchaseReturnInput) {
   const invoice = await tx.supplierInvoice.findFirst({
     where: { id: input.invoiceId, tenantId: ctx.tenantId },
@@ -176,8 +178,12 @@ export async function postPurchaseReturn(tx: Tx, ctx: TenantContext, input: Purc
   if (!['POSTED', 'PARTIALLY_PAID'].includes(invoice.status)) {
     throw new BusinessError('BUSINESS_RULE', `Only POSTED/PARTIALLY_PAID supplier invoices can be returned (current: ${invoice.status})`)
   }
+  if (!input.lines.length) throw new BusinessError('VALIDATION_ERROR', 'Return lines cannot be empty')
+
   const warehouseId = input.warehouseId ?? invoice.purchaseOrder?.warehouseId
   if (!warehouseId) throw new BusinessError('VALIDATION_ERROR', 'warehouseId required (invoice has no purchase order)')
+  const warehouse = await tx.warehouse.findFirst({ where: { id: warehouseId, tenantId: ctx.tenantId } })
+  if (!warehouse) throw new BusinessError('NOT_FOUND', 'Warehouse not found in this tenant')
 
   const outstanding = D(invoice.total).minus(D(invoice.paidAmount)).minus(D(invoice.returnedAmount))
   if (outstanding.lte(0)) {
@@ -186,8 +192,14 @@ export async function postPurchaseReturn(tx: Tx, ctx: TenantContext, input: Purc
 
   let returnNet = new Prisma.Decimal(0)
   let returnTax = new Prisma.Decimal(0)
+  const seenItemIds = new Set<string>()
   const lineData: { invoiceItemId: string; productId: string; qty: Prisma.Decimal; net: Prisma.Decimal; tax: Prisma.Decimal; total: Prisma.Decimal }[] = []
+
   for (const l of input.lines) {
+    if (seenItemIds.has(l.invoiceItemId)) {
+      throw new BusinessError('VALIDATION_ERROR', `Duplicate invoiceItemId in return lines: ${l.invoiceItemId}`)
+    }
+    seenItemIds.add(l.invoiceItemId)
     const item = invoice.items.find((i) => i.id === l.invoiceItemId)
     if (!item) throw new BusinessError('NOT_FOUND', `Invoice item not found: ${l.invoiceItemId}`)
     const qty = D(l.qty)
@@ -221,6 +233,8 @@ export async function postPurchaseReturn(tx: Tx, ctx: TenantContext, input: Purc
 
   let stockValue = new Prisma.Decimal(0)
   for (const item of ret.items) {
+    const invItem = invoice.items.find((i) => i.id === item.invoiceItemId)!
+    if (invItem.product.type === 'SERVICE') continue
     const balance = await tx.stockBalance.findUnique({
       where: { tenantId_warehouseId_productId: { tenantId: ctx.tenantId, warehouseId, productId: item.productId } },
     })
@@ -233,13 +247,19 @@ export async function postPurchaseReturn(tx: Tx, ctx: TenantContext, input: Purc
     await tx.purchaseReturnItem.update({ where: { id: item.id }, data: { unitCost: newAvg } })
     stockValue = stockValue.plus(newAvg.times(D(item.qty)))
   }
+  stockValue = stockValue.toDecimalPlaces(2)
 
-  const accounts = await mapAccounts(tx, ctx.tenantId, ['AP', 'INVENTORY', 'TAX_IN', 'INVENTORY_ADJUSTMENT'])
   const priceValue = returnNet // nilai persediaan menurut harga invoice
-  const diff = priceValue.minus(stockValue) // selisih harga invoice vs WAC → adjustment
+  const diff = priceValue.minus(stockValue).toDecimalPlaces(2) // selisih harga invoice vs WAC → adjustment
+  const keys = ['AP']
+  if (stockValue.greaterThan(0)) keys.push('INVENTORY')
+  if (returnTax.greaterThan(0)) keys.push('TAX_IN')
+  if (!diff.isZero()) keys.push('INVENTORY_ADJUSTMENT')
+  const accounts = await mapAccounts(tx, ctx.tenantId, keys)
+
   const lines = [
     { accountId: accounts.AP, debit: returnTotal },
-    { accountId: accounts.INVENTORY, credit: stockValue },
+    ...(stockValue.greaterThan(0) ? [{ accountId: accounts.INVENTORY, credit: stockValue }] : []),
     ...(returnTax.greaterThan(0) ? [{ accountId: accounts.TAX_IN, credit: returnTax }] : []),
   ]
   if (diff.greaterThan(0)) lines.push({ accountId: accounts.INVENTORY_ADJUSTMENT, credit: diff })

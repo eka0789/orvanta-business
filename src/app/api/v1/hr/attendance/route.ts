@@ -1,6 +1,5 @@
-import { NextRequest } from 'next/server'
 import { z } from 'zod'
-import { withTenant, ok, parseBody, parseQuery, audit } from '@/server/api'
+import { withTenant, ok, fail, parseBody, parseQuery, audit } from '@/server/api'
 import { requirePermission } from '@/server/auth/session'
 import { prisma } from '@/server/db'
 import { BusinessError } from '@/server/errors'
@@ -90,7 +89,7 @@ export const POST = withTenant(async (req, ctx) => {
   requirePermission(ctx, 'hr.manage')
   const body = await parseBody(req, upsertSchema)
   const employee = await prisma.employee.findFirst({ where: { id: body.employeeId, tenantId: ctx.tenantId } })
-  if (!employee) return ok({ error: 'EMPLOYEE_NOT_FOUND' }, 404)
+  if (!employee) return fail('NOT_FOUND', 'Employee not found', 404)
   if (employee.status !== 'ACTIVE') throw new BusinessError('BUSINESS_RULE', 'Hanya karyawan aktif yang dapat diabsensi')
 
   const day = parseDay(body.date)

@@ -9,7 +9,46 @@ import { computeItemTotals, sumTotals } from './doc-math'
 
 type Tx = Prisma.TransactionClient
 
-/** Confirm SO → reserve stock atomically. */
+/** Enforce customer credit limit (AR outstanding + open confirmed SOs + orderTotal ≤ creditLimit). */
+export async function assertCreditLimit(
+  tx: Tx,
+  tenantId: string,
+  customerId: string,
+  orderTotal: Prisma.Decimal,
+  excludeOrderId?: string,
+) {
+  const customer = await tx.customer.findFirst({ where: { id: customerId, tenantId } })
+  if (!customer) throw new BusinessError('NOT_FOUND', 'Customer not found')
+  if (D(customer.creditLimit).lte(0)) return
+
+  const [openInv, openSo] = await Promise.all([
+    tx.salesInvoice.aggregate({
+      _sum: { total: true, paidAmount: true, returnedAmount: true },
+      where: { tenantId, customerId, status: { in: ['POSTED', 'PARTIALLY_PAID'] } },
+    }),
+    tx.salesOrder.aggregate({
+      _sum: { total: true },
+      where: {
+        tenantId,
+        customerId,
+        status: { in: ['CONFIRMED', 'PARTIALLY_DELIVERED'] },
+        ...(excludeOrderId ? { id: { not: excludeOrderId } } : {}),
+      },
+    }),
+  ])
+  const exposure = D(openInv._sum.total ?? 0)
+    .minus(D(openInv._sum.paidAmount ?? 0))
+    .minus(D(openInv._sum.returnedAmount ?? 0))
+    .plus(D(openSo._sum.total ?? 0))
+  if (exposure.plus(orderTotal).gt(D(customer.creditLimit))) {
+    throw new BusinessError(
+      'CREDIT_LIMIT_EXCEEDED',
+      `Credit limit ${D(customer.creditLimit).toFixed(2)} terlampaui: eksposur ${exposure.toFixed(2)} + order baru ${orderTotal.toFixed(2)}`,
+    )
+  }
+}
+
+/** Confirm SO → check credit limit + reserve stock atomically. */
 export async function confirmSalesOrder(tx: Tx, ctx: TenantContext, orderId: string) {
   const so = await tx.salesOrder.findFirst({
     where: { id: orderId, tenantId: ctx.tenantId },
@@ -17,6 +56,10 @@ export async function confirmSalesOrder(tx: Tx, ctx: TenantContext, orderId: str
   })
   if (!so) throw new BusinessError('NOT_FOUND', 'Sales order not found')
   if (so.status !== 'DRAFT') throw new BusinessError('BUSINESS_RULE', `Only DRAFT sales orders can be confirmed (current: ${so.status})`)
+
+  if (so.paymentType === 'CREDIT') {
+    await assertCreditLimit(tx, ctx.tenantId, so.customerId, D(so.total), so.id)
+  }
 
   for (const item of so.items) {
     if (item.product.type === 'SERVICE') continue
@@ -62,7 +105,7 @@ export interface DeliveryInput {
   lines: { salesOrderItemId: string; qty: string | number }[]
 }
 
-/** Post a delivery order: validates ≤ outstanding, consumes reservation, moves stock, books COGS. */
+/** Post a delivery order: validates ≤ outstanding, rejects duplicate lines, consumes reservation, moves stock, books COGS. */
 export async function postDelivery(tx: Tx, ctx: TenantContext, input: DeliveryInput) {
   const so = await tx.salesOrder.findFirst({
     where: { id: input.salesOrderId, tenantId: ctx.tenantId },
@@ -72,9 +115,14 @@ export async function postDelivery(tx: Tx, ctx: TenantContext, input: DeliveryIn
   if (!['CONFIRMED', 'PARTIALLY_DELIVERED'].includes(so.status)) {
     throw new BusinessError('BUSINESS_RULE', `Sales order must be confirmed before delivery (current: ${so.status})`)
   }
+  if (!input.lines.length) throw new BusinessError('VALIDATION_ERROR', 'Delivery lines cannot be empty')
 
-  const itemsByOutstanding = new Map<string, Prisma.Decimal>()
+  const seenItemIds = new Set<string>()
   for (const l of input.lines) {
+    if (seenItemIds.has(l.salesOrderItemId)) {
+      throw new BusinessError('VALIDATION_ERROR', `Duplicate salesOrderItemId in delivery lines: ${l.salesOrderItemId}`)
+    }
+    seenItemIds.add(l.salesOrderItemId)
     const item = so.items.find((i) => i.id === l.salesOrderItemId)
     if (!item) throw new BusinessError('NOT_FOUND', `Sales order item ${l.salesOrderItemId} not found`)
     const outstanding = item.qty.minus(item.deliveredQty)
@@ -83,7 +131,6 @@ export async function postDelivery(tx: Tx, ctx: TenantContext, input: DeliveryIn
     if (qty.greaterThan(outstanding)) {
       throw new BusinessError('BUSINESS_RULE', `Cannot deliver ${qty.toFixed(2)} of ${item.product.code}: outstanding ${outstanding.toFixed(2)}`)
     }
-    itemsByOutstanding.set(item.id, qty)
   }
 
   const code = await nextDocNumber(tx, ctx.tenantId, DOC_TYPE.DO)
@@ -104,11 +151,16 @@ export async function postDelivery(tx: Tx, ctx: TenantContext, input: DeliveryIn
   })
 
   let cogsTotal = D(0)
-  const cogsLines: { productId: string; cost: Prisma.Decimal; qty: Prisma.Decimal }[] = []
 
   for (const doItem of doDoc.items) {
     const soItem = so.items.find((i) => i.id === doItem.salesOrderItemId)!
-    if (soItem.product.type === 'SERVICE') continue
+    if (soItem.product.type === 'SERVICE') {
+      await tx.salesOrderItem.update({
+        where: { id: doItem.salesOrderItemId },
+        data: { deliveredQty: { increment: D(doItem.qty) } },
+      })
+      continue
+    }
 
     // consume ACTIVE reservations for this SO+product (FIFO by created)
     const reservations = await tx.stockReservation.findMany({
@@ -139,7 +191,7 @@ export async function postDelivery(tx: Tx, ctx: TenantContext, input: DeliveryIn
       where: { tenantId_warehouseId_productId: { tenantId: ctx.tenantId, warehouseId: so.warehouseId, productId: doItem.productId } },
     })
     const avgCost = balance ? D(balance.avgCost) : D(0)
-    const { newOnHand, newAvg } = await applyMovement(tx, ctx, {
+    const { newAvg } = await applyMovement(tx, ctx, {
       warehouseId: so.warehouseId, productId: doItem.productId,
       qty: D(doItem.qty).negated(), unitCost: avgCost,
       type: 'SALES_DELIVERY', refType: 'DELIVERY_ORDER', refId: doDoc.id, refNo: code,
@@ -151,11 +203,11 @@ export async function postDelivery(tx: Tx, ctx: TenantContext, input: DeliveryIn
       data: { deliveredQty: { increment: D(doItem.qty) } },
     })
     cogsTotal = cogsTotal.plus(newAvg.times(D(doItem.qty)))
-    cogsLines.push({ productId: doItem.productId, cost: newAvg, qty: D(doItem.qty) })
   }
 
+  const cogsRounded = cogsTotal.toDecimalPlaces(2)
   // COGS journal: Dr COGS, Cr Inventory
-  if (cogsTotal.greaterThan(0)) {
+  if (cogsRounded.greaterThan(0)) {
     const accounts = await mapAccounts(tx, ctx.tenantId, ['COGS', 'INVENTORY'])
     const entry = await postJournal(tx, ctx, {
       date: deliveryDate,
@@ -163,8 +215,8 @@ export async function postDelivery(tx: Tx, ctx: TenantContext, input: DeliveryIn
       sourceType: 'DELIVERY_ORDER_COGS',
       sourceId: doDoc.id,
       lines: [
-        { accountId: accounts.COGS, debit: cogsTotal, memo: 'COGS' },
-        { accountId: accounts.INVENTORY, credit: cogsTotal, memo: 'Inventory out' },
+        { accountId: accounts.COGS, debit: cogsRounded, memo: 'COGS' },
+        { accountId: accounts.INVENTORY, credit: cogsRounded, memo: 'Inventory out' },
       ],
     })
     await tx.deliveryOrder.update({ where: { id: doDoc.id }, data: { journalEntryId: entry.id } })
@@ -191,9 +243,8 @@ export interface InvoiceInput {
 }
 
 /**
- * Post a sales invoice from a delivered sales order.
- * Journal: Dr AR (total), Cr Revenue (subtotal - discount), Cr Tax Payable.
- * Invoice qty = SO qty (billed when delivered per common practice: invoice at delivery completion).
+ * Post a sales invoice from a delivered sales order (only uninvoiced delivered qty).
+ * Journal: Dr AR (total), Cr Revenue (subtotal), Cr Tax Payable (if tax > 0).
  */
 export async function postInvoiceFromOrder(tx: Tx, ctx: TenantContext, input: InvoiceInput) {
   const so = await tx.salesOrder.findFirst({
@@ -204,16 +255,19 @@ export async function postInvoiceFromOrder(tx: Tx, ctx: TenantContext, input: In
   if (!['PARTIALLY_DELIVERED', 'COMPLETED'].includes(so.status)) {
     throw new BusinessError('BUSINESS_RULE', 'Invoice can only be created after delivery has started')
   }
-  const uninvoiced = so.items.filter((i) => i.deliveredQty.greaterThan(0))
-  if (uninvoiced.length === 0) throw new BusinessError('BUSINESS_RULE', 'Nothing delivered to invoice')
+  const billableItems = so.items
+    .map((i) => ({ item: i, billableQty: D(i.deliveredQty).minus(D(i.invoicedQty)) }))
+    .filter((x) => x.billableQty.greaterThan(0))
+  if (billableItems.length === 0) {
+    throw new BusinessError('BUSINESS_RULE', 'Nothing uninvoiced delivered to invoice')
+  }
 
-  const items = uninvoiced.map((i) => {
-    const t = computeItemTotals({ qty: i.deliveredQty, price: i.price, discountPercent: i.discountPercent, taxRatePercent: i.taxRatePercent })
-    return { productId: i.productId, qty: i.deliveredQty, price: i.price, discountPercent: i.discountPercent, taxRatePercent: i.taxRatePercent, ...t }
+  const items = billableItems.map(({ item: i, billableQty }) => {
+    const t = computeItemTotals({ qty: billableQty, price: i.price, discountPercent: i.discountPercent, taxRatePercent: i.taxRatePercent })
+    return { salesOrderItemId: i.id, productId: i.productId, qty: billableQty, price: i.price, discountPercent: i.discountPercent, taxRatePercent: i.taxRatePercent, ...t }
   })
   const totals = sumTotals(items)
   const invoiceDate = input.invoiceDate ?? new Date()
-  const company = await tx.company.findFirst({ where: { tenantId: ctx.tenantId }, orderBy: { id: 'asc' } })
   const term = (await tx.customer.findUnique({ where: { id: so.customerId } }))?.paymentTermDays ?? 0
   const dueDate = new Date(invoiceDate.getTime() + term * 86400_000)
 
@@ -228,8 +282,15 @@ export async function postInvoiceFromOrder(tx: Tx, ctx: TenantContext, input: In
     },
   })
 
-  const accounts = await mapAccounts(tx, ctx.tenantId, ['AR', 'SALES_REVENUE', 'TAX_OUT'])
-  const netRevenue = totals.subtotal
+  for (const it of billableItems) {
+    await tx.salesOrderItem.update({
+      where: { id: it.item.id },
+      data: { invoicedQty: { increment: it.billableQty } },
+    })
+  }
+
+  const mapKeys = totals.taxAmount.greaterThan(0) ? ['AR', 'SALES_REVENUE', 'TAX_OUT'] : ['AR', 'SALES_REVENUE']
+  const accounts = await mapAccounts(tx, ctx.tenantId, mapKeys)
   const entry = await postJournal(tx, ctx, {
     date: invoiceDate,
     description: `Sales invoice ${code} (${so.code})`,
@@ -237,17 +298,16 @@ export async function postInvoiceFromOrder(tx: Tx, ctx: TenantContext, input: In
     sourceId: invoice.id,
     lines: [
       { accountId: accounts.AR, debit: totals.total, memo: so.customerId },
-      { accountId: accounts.SALES_REVENUE, credit: netRevenue },
+      { accountId: accounts.SALES_REVENUE, credit: totals.subtotal },
       ...(totals.taxAmount.greaterThan(0) ? [{ accountId: accounts.TAX_OUT, credit: totals.taxAmount }] : []),
     ],
   })
 
-  const posted = await tx.salesInvoice.update({
+  return tx.salesInvoice.update({
     where: { id: invoice.id },
     data: { status: 'POSTED', postedAt: new Date(), journalEntryId: entry.id },
     include: { items: true, customer: true },
   })
-  return posted
 }
 
 export interface PaymentInput {
@@ -260,7 +320,7 @@ export interface PaymentInput {
   allocations: { invoiceId: string; amount: string | number }[]
 }
 
-/** Customer payment with allocations; validates overpayment & updates invoice statuses. */
+/** Customer payment with allocations; validates customer ownership, overpayment & updates invoice statuses. */
 export async function postCustomerPayment(tx: Tx, ctx: TenantContext, input: PaymentInput) {
   const amount = D(input.amount)
   if (amount.lte(0)) throw new BusinessError('BUSINESS_RULE', 'Payment amount must be positive')
@@ -269,7 +329,19 @@ export async function postCustomerPayment(tx: Tx, ctx: TenantContext, input: Pay
     throw new BusinessError('BUSINESS_RULE', `Allocation total (${allocTotal.toFixed(2)}) must equal payment amount (${amount.toFixed(2)})`)
   }
 
-  const paymentAccount = await tx.paymentAccount.findFirst({ where: { id: input.paymentAccountId, tenantId: ctx.tenantId } })
+  const seenInvoices = new Set<string>()
+  for (const al of input.allocations) {
+    if (seenInvoices.has(al.invoiceId)) {
+      throw new BusinessError('VALIDATION_ERROR', `Duplicate invoiceId in allocations: ${al.invoiceId}`)
+    }
+    seenInvoices.add(al.invoiceId)
+  }
+
+  const [customer, paymentAccount] = await Promise.all([
+    tx.customer.findFirst({ where: { id: input.customerId, tenantId: ctx.tenantId } }),
+    tx.paymentAccount.findFirst({ where: { id: input.paymentAccountId, tenantId: ctx.tenantId } }),
+  ])
+  if (!customer) throw new BusinessError('NOT_FOUND', 'Customer not found')
   if (!paymentAccount) throw new BusinessError('NOT_FOUND', 'Payment account not found')
 
   const code = await nextDocNumber(tx, ctx.tenantId, DOC_TYPE.CP)
@@ -286,6 +358,9 @@ export async function postCustomerPayment(tx: Tx, ctx: TenantContext, input: Pay
   for (const al of input.allocations) {
     const invoice = await tx.salesInvoice.findFirst({ where: { id: al.invoiceId, tenantId: ctx.tenantId } })
     if (!invoice) throw new BusinessError('NOT_FOUND', `Invoice not found: ${al.invoiceId}`)
+    if (invoice.customerId !== input.customerId) {
+      throw new BusinessError('BUSINESS_RULE', `Invoice ${invoice.code} does not belong to customer ${customer.code}`)
+    }
     if (!['POSTED', 'PARTIALLY_PAID'].includes(invoice.status)) {
       throw new BusinessError('BUSINESS_RULE', `Invoice ${invoice.code} is not open for payment (status: ${invoice.status})`)
     }
@@ -307,7 +382,7 @@ export async function postCustomerPayment(tx: Tx, ctx: TenantContext, input: Pay
     })
   }
 
-  const accounts = await mapAccounts(tx, ctx.tenantId, [paymentAccount.type === 'CASH' ? 'CASH' : 'BANK', 'AR'])
+  const accounts = await mapAccounts(tx, ctx.tenantId, ['AR'])
   const entry = await postJournal(tx, ctx, {
     date: paymentDate,
     description: `Customer payment ${code}`,
@@ -319,10 +394,9 @@ export async function postCustomerPayment(tx: Tx, ctx: TenantContext, input: Pay
     ],
   })
 
-  const posted = await tx.customerPayment.update({
+  return tx.customerPayment.update({
     where: { id: payment.id },
     data: { status: 'POSTED', postedAt: new Date(), journalEntryId: entry.id },
     include: { allocations: true, customer: true },
   })
-  return posted
 }

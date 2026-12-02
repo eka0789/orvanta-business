@@ -1,10 +1,8 @@
-import { NextRequest } from 'next/server'
 import { z } from 'zod'
 import { withTenant, ok, parseBody, parseQuery, audit, withIdempotency } from '@/server/api'
 import { requirePermission } from '@/server/auth/session'
 import { prisma } from '@/server/db'
 import { postCustomerPayment } from '@/server/services/sales-service'
-import { BusinessError } from '@/server/errors'
 
 const listQuery = z.object({
   page: z.coerce.number().int().min(1).default(1),

@@ -1,4 +1,3 @@
-import { NextRequest } from 'next/server'
 import { z } from 'zod'
 import { withTenant, ok, parseQuery } from '@/server/api'
 import { requirePermission } from '@/server/auth/session'

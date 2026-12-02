@@ -7,6 +7,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   LayoutDashboard, Package, Warehouse, ShoppingCart, Truck, Banknote, Undo2, Bot, Landmark, Building, UserCog, BookOpen, CreditCard,
   Users, FileText, Settings, LogOut, Menu, X, CheckSquare, Building2, TrendingUp, Bell, Target, FileSignature, Coins,
+  Calendar, ClipboardCheck, Wallet, Receipt, Layers, SlidersHorizontal,
 } from 'lucide-react'
 import { api } from '@/lib/api'
 import { cn } from '@/lib/utils'
@@ -20,32 +21,43 @@ const NAV = [
   { section: 'Overview', items: [
     { href: '/', label: 'Dashboard', icon: LayoutDashboard, perm: 'dashboard.view' },
     { href: '/ai', label: 'AI Assistant', icon: Bot, perm: 'ai.use' },
+    { href: '/ai/forecast', label: 'AI Forecast', icon: TrendingUp, perm: 'inventory.view' },
     { href: '/approvals', label: 'Approvals', icon: CheckSquare, perm: 'approvals.view' },
   ]},
   { section: 'Operations', items: [
     { href: '/sales/orders', label: 'Sales Orders', icon: ShoppingCart, perm: 'sales.view' },
     { href: '/sales/invoices', label: 'Sales Invoices', icon: FileText, perm: 'sales.view' },
+    { href: '/sales/payments', label: 'Sales Payments', icon: Wallet, perm: 'sales.view' },
     { href: '/sales/returns', label: 'Sales Returns', icon: Undo2, perm: 'sales.view' },
     { href: '/purchases/requests', label: 'Purchase Requests', icon: FileText, perm: 'purchasing.view' },
     { href: '/purchases/orders', label: 'Purchase Orders', icon: Truck, perm: 'purchasing.view' },
+    { href: '/purchases/invoices', label: 'Supplier Invoices', icon: Receipt, perm: 'purchasing.view' },
+    { href: '/purchases/payments', label: 'Supplier Payments', icon: Wallet, perm: 'purchasing.view' },
     { href: '/purchases/returns', label: 'Purchase Returns', icon: Undo2, perm: 'purchasing.view' },
   ]},
   { section: 'CRM', items: [
     { href: '/leads', label: 'Leads & Pipeline', icon: Target, perm: 'crm.view' },
-    { href: '/quotations', label: 'Quotations', icon: FileSignature, perm: 'sales.order.create' },
+    { href: '/quotations', label: 'Quotations', icon: FileSignature, perm: 'sales.view' },
     { href: '/customers/clv', label: 'Customer LTV', icon: Coins, perm: 'sales.view' },
   ]},
   { section: 'Inventory', items: [
     { href: '/inventory', label: 'Stock Balances', icon: Warehouse, perm: 'inventory.view' },
     { href: '/inventory/movements', label: 'Stock Movements', icon: Package, perm: 'inventory.view' },
+    { href: '/inventory/opname', label: 'Stock Opname', icon: ClipboardCheck, perm: 'inventory.view' },
+    { href: '/inventory/actions', label: 'Adjustments & Transfers', icon: SlidersHorizontal, perm: 'inventory.operation' },
   ]},
   { section: 'HR', items: [
     { href: '/hr', label: 'Karyawan', icon: UserCog, perm: 'hr.view' },
+    { href: '/hr/departments', label: 'Departemen', icon: Building2, perm: 'hr.view' },
+    { href: '/hr/operations', label: 'Absensi & Lembur', icon: Calendar, perm: 'hr.view' },
     { href: '/hr/payroll', label: 'Payroll', icon: Banknote, perm: 'hr.view' },
   ]},
   { section: 'Finance', items: [
     { href: '/finance/reports', label: 'Financial Reports', icon: Banknote, perm: 'finance.view' },
     { href: '/finance/journals', label: 'Journal Entries', icon: TrendingUp, perm: 'finance.view' },
+    { href: '/finance/periods', label: 'Fiscal Periods', icon: Calendar, perm: 'finance.view' },
+    { href: '/expenses', label: 'Expenses', icon: Receipt, perm: 'finance.view' },
+    { href: '/budgets', label: 'Budgets', icon: Wallet, perm: 'finance.view' },
     { href: '/bank-reconciliation', label: 'Bank Reconciliation', icon: Landmark, perm: 'finance.view' },
     { href: '/fixed-assets', label: 'Fixed Assets', icon: Building, perm: 'finance.view' },
   ]},
@@ -59,6 +71,7 @@ const NAV = [
   ]},
   { section: 'Administration', items: [
     { href: '/settings', label: 'Settings', icon: Settings, perm: 'users.manage' },
+    { href: '/settings/packs', label: 'Industry Packs', icon: Layers, perm: 'settings.view' },
     { href: '/billing', label: 'Billing', icon: CreditCard, perm: 'billing.manage' },
   ]},
 ]
@@ -97,12 +110,20 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const notifRef = useRef<HTMLDivElement>(null)
   const can = (perm: string) => (session?.permissions ?? []).includes(perm)
 
+  const visibleHrefs = NAV.flatMap((group) =>
+    group.items.filter((i) => (i.perm === '__platform' ? session?.isPlatformAdmin : can(i.perm))).map((i) => i.href),
+  )
+  const activeHref = visibleHrefs
+    .filter((href) => (href === '/' ? pathname === '/' : pathname === href || pathname.startsWith(href + '/')))
+    .sort((a, b) => b.length - a.length)[0]
+
   // ── Notifications inbox (topbar) ──
   const { data: notifData } = useQuery({
     queryKey: ['notifications'],
     queryFn: () => api<{ items: NotificationItem[]; unreadCount: number }>('/notifications'),
     refetchInterval: 60_000,
     staleTime: 30_000,
+    enabled: Boolean(session),
   })
   const notifications = notifData?.items ?? []
   const unreadCount = notifData?.unreadCount ?? 0
@@ -143,9 +164,13 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       danger: true,
     })
     if (!ok) return
-    await api('/auth/logout', { method: 'POST' })
-    router.push('/login')
-    router.refresh()
+    try {
+      await api('/auth/logout', { method: 'POST' })
+    } finally {
+      queryClient.clear()
+      router.push('/login')
+      router.refresh()
+    }
   }
 
   const initials = (session?.user.name ?? '?').split(' ').map((w) => w[0]).slice(0, 2).join('').toUpperCase()
@@ -158,10 +183,10 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         sidebarOpen && 'translate-x-0',
       )}>
         <div className="flex h-14 shrink-0 items-center gap-2.5 border-b border-slate-200 px-5 dark:border-slate-800">
-          <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-indigo-600 text-sm font-bold text-white">B</div>
+          <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-indigo-600 text-sm font-bold text-white">O</div>
           <div>
             <p className="text-sm font-semibold leading-tight text-slate-900 dark:text-white">Orvanta Business</p>
-            <p className="text-[10px] leading-tight text-slate-500 dark:text-slate-400">{session?.tenant.name ?? '...'}</p>
+            <p className="text-[10px] leading-tight text-slate-500 dark:text-slate-400">{session?.tenant?.name ?? '...'}</p>
           </div>
         </div>
         <nav className="flex-1 overflow-y-auto px-3 py-4">
@@ -173,7 +198,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                 <p className="mb-1.5 px-2 text-[10px] font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-500">{group.section}</p>
                 <ul className="space-y-0.5">
                   {visible.map((item) => {
-                    const active = item.href === '/' ? pathname === '/' : pathname.startsWith(item.href)
+                    const active = item.href === activeHref
                     const Icon = item.icon
                     return (
                       <li key={item.href}>
@@ -202,7 +227,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           })}
         </nav>
         <div className="shrink-0 border-t border-slate-200 px-5 py-2.5 dark:border-slate-800">
-          <p className="text-[10px] text-slate-400 dark:text-slate-500">v1.0 • PT Nusantara demo</p>
+          <p className="truncate text-[10px] text-slate-400 dark:text-slate-500">v1.0 • {session?.tenant?.name ?? 'Orvanta Business'}</p>
         </div>
       </aside>
       {sidebarOpen && <div className="fixed inset-0 z-30 bg-slate-900/40 lg:hidden" onClick={() => setSidebarOpen(false)} />}
@@ -216,7 +241,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             </button>
             <div className="hidden items-center gap-2 text-sm text-slate-500 sm:flex dark:text-slate-400">
               <Building2 className="h-4 w-4" />
-              <span className="font-medium text-slate-700 dark:text-slate-200">{session?.company?.legalName ?? session?.tenant.name}</span>
+              <span className="font-medium text-slate-700 dark:text-slate-200">{session?.company?.legalName ?? session?.tenant?.name}</span>
             </div>
           </div>
           <div className="flex items-center gap-2">

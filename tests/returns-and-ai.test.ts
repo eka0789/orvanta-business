@@ -7,11 +7,9 @@ import { buildFixtures, type Fixture } from './helpers'
 import { applyMovement } from '@/server/services/stock-ledger'
 import { postSalesReturn, postPurchaseReturn } from '@/server/services/return-service'
 import { postCustomerPayment } from '@/server/services/sales-service'
-import { postSupplierPayment } from '@/server/services/purchasing-service'
 import { AI_TOOLS, findTool } from '@/server/ai/tools'
 import { forecastProduct } from '@/server/ai/forecast-service'
 import { D } from './helpers'
-import { Prisma as P } from '@prisma/client'
 
 let fx: Fixture
 let salesInvoiceId: string

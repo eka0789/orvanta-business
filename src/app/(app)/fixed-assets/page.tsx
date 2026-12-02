@@ -72,7 +72,7 @@ export default function FixedAssetsPage() {
     queryFn: () => api<FixedAssetsData>('/fixed-assets'),
   })
 
-  const assets = data?.assets ?? []
+  const assets = useMemo(() => data?.assets ?? [], [data?.assets])
   const filteredAssets = useMemo(
     () => (statusFilter ? assets.filter((a) => a.status === statusFilter) : assets),
     [assets, statusFilter],

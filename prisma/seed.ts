@@ -1,4 +1,3 @@
-/* eslint-disable no-console */
 /**
  * Demo seed — PT Nusantara Distribusi Indonesia (pasar Indonesia, nominal IDR realistis).
  * Transaksi dibuat lewat service yang sama dengan produksi (journal + stock ledger)
@@ -8,7 +7,7 @@
  * Login demo (semua password: password123):
  *   owner@nusantara.co.id / finance@ / sales@ / purchasing@ / gudang@ / gm@ / direktur@ / auditor@ / ...
  */
-import { PrismaClient, Prisma } from '@prisma/client'
+import { PrismaClient } from '@prisma/client'
 import bcrypt from 'bcryptjs'
 import { Prisma as P } from '@prisma/client'
 import { SYSTEM_ROLES } from '../src/server/domain/rbac'

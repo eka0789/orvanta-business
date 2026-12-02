@@ -1,13 +1,11 @@
-import { NextRequest } from 'next/server'
 import { z } from 'zod'
-import { withTenant, ok, parseBody, parseQuery, audit, withIdempotency } from '@/server/api'
+import { withTenant, ok, fail, parseBody, parseQuery, audit, withIdempotency } from '@/server/api'
 import { requirePermission } from '@/server/auth/session'
 import { prisma } from '@/server/db'
 import { applyMovement } from '@/server/services/stock-ledger'
 import { mapAccounts, postJournal } from '@/server/services/journal'
 import { nextDocNumber } from '@/server/services/numbering'
 import { D, DOC_TYPE } from '@/server/domain/enums'
-import { BusinessError } from '@/server/errors'
 
 const listQuery = z.object({
   page: z.coerce.number().int().min(1).default(1),
@@ -48,7 +46,7 @@ export const POST = withTenant(async (req, ctx) => {
   requirePermission(ctx, 'inventory.operation')
   const body = await parseBody(req, createSchema)
   const warehouse = await prisma.warehouse.findFirst({ where: { id: body.warehouseId, tenantId: ctx.tenantId } })
-  if (!warehouse) return ok({ error: 'WAREHOUSE_NOT_FOUND' }, 404)
+  if (!warehouse) return fail('NOT_FOUND', 'Warehouse not found', 404)
 
   const result = await withIdempotency<{ id: string; code: string }>(ctx, req, '/api/v1/inventory/adjustments', async () => {
     return prisma.$transaction(async (tx) => {
@@ -65,40 +63,56 @@ export const POST = withTenant(async (req, ctx) => {
         include: { lines: true },
       })
 
-      // post movements + inventory adjustment journal atomically
-      let totalValue = D(0)
+      // post movements + inventory adjustment journal atomically (pisah total IN vs OUT)
+      let totalIn = D(0)
+      let totalOut = D(0)
       for (const line of adj.lines) {
+        const qty = D(line.qtyChange)
+        let effCost = D(line.unitCost)
+        if (qty.greaterThan(0) && effCost.isZero()) {
+          const bal = await tx.stockBalance.findUnique({
+            where: { tenantId_warehouseId_productId: { tenantId: ctx.tenantId, warehouseId: adj.warehouseId, productId: line.productId } },
+            select: { avgCost: true },
+          })
+          effCost = bal ? D(bal.avgCost) : D(0)
+        }
         const { newAvg } = await applyMovement(tx, ctx, {
           warehouseId: adj.warehouseId, productId: line.productId,
-          qty: D(line.qtyChange), unitCost: D(line.unitCost),
-          type: D(line.qtyChange).greaterThan(0) ? 'ADJUSTMENT_IN' : 'ADJUSTMENT_OUT',
+          qty, unitCost: effCost,
+          type: qty.greaterThan(0) ? 'ADJUSTMENT_IN' : 'ADJUSTMENT_OUT',
           refType: 'STOCK_ADJUSTMENT', refId: adj.id, refNo: code,
           note: adj.reason,
           movedAt: adj.adjDate,
         })
-        totalValue = totalValue.plus(D(line.qtyChange).greaterThan(0)
-          ? D(line.qtyChange).times(D(line.unitCost).isZero() ? newAvg : D(line.unitCost))
-          : newAvg.times(D(line.qtyChange).abs()))
+        if (qty.greaterThan(0)) {
+          totalIn = totalIn.plus(qty.times(effCost))
+        } else {
+          totalOut = totalOut.plus(newAvg.times(qty.abs()))
+        }
       }
 
-      if (totalValue.greaterThan(0)) {
+      const inRounded = totalIn.toDecimalPlaces(2)
+      const outRounded = totalOut.toDecimalPlaces(2)
+      const journalLines: { accountId: string; debit?: typeof inRounded; credit?: typeof inRounded }[] = []
+      if (inRounded.greaterThan(0) || outRounded.greaterThan(0)) {
         const accounts = await mapAccounts(tx, ctx.tenantId, ['INVENTORY', 'INVENTORY_ADJUSTMENT'])
-        const isIncrease = adj.lines.some((l) => D(l.qtyChange).greaterThan(0))
-        const entry = await postJournal(tx, ctx, {
-          date: adj.adjDate,
-          description: `Stock adjustment ${code}: ${adj.reason}`,
-          sourceType: 'STOCK_ADJUSTMENT', sourceId: adj.id,
-          lines: isIncrease
-            ? [
-                { accountId: accounts.INVENTORY, debit: totalValue },
-                { accountId: accounts.INVENTORY_ADJUSTMENT, credit: totalValue },
-              ]
-            : [
-                { accountId: accounts.INVENTORY_ADJUSTMENT, debit: totalValue },
-                { accountId: accounts.INVENTORY, credit: totalValue },
-              ],
-        })
-        await tx.stockAdjustment.update({ where: { id: adj.id }, data: { journalEntryId: entry.id } })
+        if (inRounded.greaterThan(0)) {
+          journalLines.push({ accountId: accounts.INVENTORY, debit: inRounded })
+          journalLines.push({ accountId: accounts.INVENTORY_ADJUSTMENT, credit: inRounded })
+        }
+        if (outRounded.greaterThan(0)) {
+          journalLines.push({ accountId: accounts.INVENTORY_ADJUSTMENT, debit: outRounded })
+          journalLines.push({ accountId: accounts.INVENTORY, credit: outRounded })
+        }
+        if (journalLines.length >= 2) {
+          const entry = await postJournal(tx, ctx, {
+            date: adj.adjDate,
+            description: `Stock adjustment ${code}: ${adj.reason}`,
+            sourceType: 'STOCK_ADJUSTMENT', sourceId: adj.id,
+            lines: journalLines,
+          })
+          await tx.stockAdjustment.update({ where: { id: adj.id }, data: { journalEntryId: entry.id } })
+        }
       }
       await audit(ctx, 'POST', 'StockAdjustment', adj.id, { code, reason: adj.reason })
       return { id: adj.id, code }

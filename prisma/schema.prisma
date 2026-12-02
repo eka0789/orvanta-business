@@ -526,6 +526,7 @@ model SalesOrderItem {
   productId    String
   qty          Decimal
   deliveredQty Decimal @default(0)
+  invoicedQty  Decimal @default(0)
   price        Decimal
   discountPercent Decimal @default(0)
   taxRatePercent  Decimal @default(0)
@@ -777,7 +778,6 @@ model PurchaseRequest {
   updatedAt    DateTime @updatedAt
   branch       Branch @relation("purchaseRequestBranch", fields: [branchId], references: [id])
   items        PurchaseRequestItem[]
-  approvalRequests ApprovalRequest[]
 
   @@unique([tenantId, code])
   @@index([tenantId, status])
@@ -831,6 +831,7 @@ model PurchaseOrderItem {
   productId      String
   qty            Decimal
   receivedQty    Decimal @default(0)
+  invoicedQty    Decimal @default(0)
   price          Decimal
   discountPercent Decimal @default(0)
   taxRatePercent Decimal @default(0)
@@ -1126,7 +1127,6 @@ model ApprovalRequest {
   createdAt    DateTime @default(now())
   decidedAt    DateTime?
   workflow     ApprovalWorkflow @relation(fields: [workflowId], references: [id])
-  purchaseRequest PurchaseRequest? @relation(fields: [documentId], references: [id])
   actions     ApprovalAction[]
 
   @@index([tenantId, documentType, documentId])

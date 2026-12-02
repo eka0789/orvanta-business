@@ -1,9 +1,9 @@
 import { NextRequest } from 'next/server'
 import { z } from 'zod'
-import { ok, parseBody, rateLimit, fail } from '@/server/api'
+import { ok, parseBody, rateLimit, fail, renderError } from '@/server/api'
 import { prisma } from '@/server/db'
 import { verifyTotp } from '@/server/auth/totp'
-import { jwtVerify } from 'jose'
+import { createSession, setSessionCookie, verifyMfaChallenge } from '@/server/auth/session'
 
 const schema = z.object({ challenge: z.string(), code: z.string().length(6) })
 
@@ -12,12 +12,9 @@ export const POST = async (req: NextRequest) => {
   try {
     rateLimit('mfa:' + (req.headers.get('x-forwarded-for') ?? 'local'), 10, 60_000)
     const { challenge, code } = await parseBody(req, schema)
-    const secret = new TextEncoder().encode(process.env.AUTH_SECRET || 'dev-secret-change-me')
     let uid: string
     try {
-      const { payload } = await jwtVerify(challenge, secret)
-      if (payload.kind !== 'mfa') throw new Error('bad kind')
-      uid = payload.uid as string
+      uid = await verifyMfaChallenge(challenge)
     } catch {
       return fail('VALIDATION_ERROR', 'Challenge kedaluwarsa — login ulang', 422)
     }
@@ -31,17 +28,16 @@ export const POST = async (req: NextRequest) => {
       where: { userId: user.id, isActive: true },
       include: { tenant: true },
     })
-    if (!membership || membership.tenant.status === 'SUSPENDED') {
+    if (!membership || membership.tenant.status === 'SUSPENDED' || membership.tenant.status === 'CANCELLED') {
       return fail('UNAUTHORIZED', 'Tidak ada membership tenant aktif', 401)
     }
-    const { createSession: create, setSessionCookie: set } = await import('@/server/auth/session')
-    const token = await create({ uid: user.id, tid: membership.tenantId, tuid: membership.id }, {
+    const token = await createSession({ uid: user.id, tid: membership.tenantId, tuid: membership.id }, {
       ip: req.headers.get('x-forwarded-for') ?? 'local',
       device: req.headers.get('user-agent') ?? undefined,
     })
-    await set(token)
+    await setSessionCookie(token)
     return ok({ mfaVerified: true })
   } catch (e) {
-    return fail('INTERNAL', 'Gagal verifikasi MFA', 500)
+    return renderError(e)
   }
 }

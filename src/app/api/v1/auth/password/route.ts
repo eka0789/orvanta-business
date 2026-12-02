@@ -2,7 +2,7 @@ import { NextRequest } from 'next/server'
 import { z } from 'zod'
 import { createHash, randomBytes } from 'crypto'
 import bcrypt from 'bcryptjs'
-import { ok, parseBody, rateLimit, fail } from '@/server/api'
+import { ok, parseBody, rateLimit, fail, renderError } from '@/server/api'
 import { prisma } from '@/server/db'
 import { getMailer } from '@/server/services/mailer'
 
@@ -37,7 +37,7 @@ export const POST = async (req: NextRequest) => {
     if (process.env.NODE_ENV !== 'production') result.devToken = token
     return ok(result)
   } catch (e) {
-    return fail('INTERNAL', 'Gagal memproses', 500)
+    return renderError(e)
   }
 }
 
@@ -62,6 +62,6 @@ export const PUT = async (req: NextRequest) => {
     ])
     return ok({ reset: true })
   } catch (e) {
-    return fail('INTERNAL', 'Gagal reset password', 500)
+    return renderError(e)
   }
 }

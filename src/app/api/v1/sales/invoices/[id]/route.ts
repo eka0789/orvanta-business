@@ -1,4 +1,4 @@
-import { withTenant, ok } from '@/server/api'
+import { withTenant, ok, fail } from '@/server/api'
 import { requirePermission } from '@/server/auth/session'
 import { prisma } from '@/server/db'
 
@@ -21,6 +21,6 @@ export const GET = withTenant(async (_req, ctx, params) => {
       returns: { select: { id: true, code: true, total: true, status: true, returnDate: true, reason: true } },
     },
   })
-  if (!invoice) return ok({ error: 'NOT_FOUND' }, 404)
+  if (!invoice) return fail('NOT_FOUND', 'Sales invoice not found', 404)
   return ok(invoice)
 })

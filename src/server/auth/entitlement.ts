@@ -1,6 +1,5 @@
 import { prisma } from '@/server/db'
 import { BusinessError } from '@/server/errors'
-import type { TenantContext } from '@/server/auth/session'
 
 /**
  * Entitlement enforcement backend (FR-015): fitur & kuota berdasarkan plan tenant.
@@ -34,14 +33,24 @@ export async function getEntitlement(tenantId: string): Promise<TenantEntitlemen
   let maxUsers = 25
   let maxBranches = 5
   if (sub) {
+    const now = new Date()
+    const isSubActive = ['ACTIVE', 'TRIAL'].includes(sub.status) && sub.currentPeriodEnd > now
     planCode = sub.plan.code
-    aiQuotaMonthly = sub.plan.aiQuotaMonthly
-    maxUsers = sub.plan.maxUsers
-    maxBranches = sub.plan.maxBranches
-    try {
-      const parsed = JSON.parse(sub.plan.featuresJson)
-      if (Array.isArray(parsed)) features = parsed.map(String)
-    } catch { /* default */ }
+    if (isSubActive) {
+      aiQuotaMonthly = sub.plan.aiQuotaMonthly
+      maxUsers = sub.plan.maxUsers
+      maxBranches = sub.plan.maxBranches
+      try {
+        const parsed = JSON.parse(sub.plan.featuresJson)
+        if (Array.isArray(parsed)) features = parsed.map(String)
+      } catch { /* default */ }
+    } else {
+      // Langganan kadaluwarsa / dibatalkan / past due → cabut fitur & kuota
+      features = []
+      aiQuotaMonthly = 0
+      maxUsers = 0
+      maxBranches = 0
+    }
   }
   const usage = await prisma.aIUsageRecord.aggregate({
     _sum: { tokensIn: true, tokensOut: true },
@@ -66,7 +75,7 @@ export async function requireEntitlement(tenantId: string, featureKey: string) {
   if (!ent.features.includes('*') && !ent.features.includes(featureKey)) {
     throw new BusinessError(
       'ENTITLEMENT_REQUIRED',
-      `Fitur "${PLAN_FEATURE_LABELS[featureKey] ?? featureKey}" memerlukan upgrade paket (paket Anda: ${ent.planCode}).`,
+      `Fitur "${PLAN_FEATURE_LABELS[featureKey] ?? featureKey}" memerlukan paket aktif atau upgrade paket (paket Anda: ${ent.planCode}).`,
     )
   }
 }
@@ -94,5 +103,3 @@ export async function requireWithinPlanLimits(tenantId: string, kind: 'user' | '
     if (count >= ent.maxBranches) throw new BusinessError('PLAN_LIMIT', `Batas ${ent.maxBranches} cabang paket ${ent.planCode} tercapai`)
   }
 }
-
-void requireEntitlement

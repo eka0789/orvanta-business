@@ -2,8 +2,8 @@ import { NextRequest } from 'next/server'
 import { z } from 'zod'
 import bcrypt from 'bcryptjs'
 import { prisma } from '@/server/db'
-import { ok, fail, parseBody, rateLimit, audit } from '@/server/api'
-import { createSession, setSessionCookie, type SessionPayload } from '@/server/auth/session'
+import { ok, fail, parseBody, rateLimit, audit, renderError } from '@/server/api'
+import { createMfaChallenge, createSession, setSessionCookie, type SessionPayload } from '@/server/auth/session'
 
 const loginSchema = z.object({
   email: z.string().email(),
@@ -13,7 +13,7 @@ const loginSchema = z.object({
 export async function POST(req: NextRequest) {
   try {
     const ip = req.headers.get('x-forwarded-for') ?? 'local'
-    rateLimit(`login:${ip}`, 30, 60_000) // 10 attempts/min per IP
+    rateLimit(`login:${ip}`, 30, 60_000) // 30 attempts/min per IP
     const { email, password } = await parseBody(req, loginSchema)
 
     const membership = await prisma.tenantUser.findFirst({
@@ -23,7 +23,12 @@ export async function POST(req: NextRequest) {
         user: true,
       },
     })
-    if (!membership || !membership.user.isActive || membership.tenant.status === 'SUSPENDED') {
+    if (
+      !membership ||
+      !membership.user.isActive ||
+      membership.tenant.status === 'SUSPENDED' ||
+      membership.tenant.status === 'CANCELLED'
+    ) {
       await audit(null, 'LOGIN_FAILED', 'User', undefined, { email })
       return fail('UNAUTHORIZED', 'Invalid email or password', 401)
     }
@@ -35,12 +40,7 @@ export async function POST(req: NextRequest) {
 
     // FR-001: MFA challenge — password benar + MFA aktif → minta kode TOTP sebelum sesi dibuat
     if (membership.user.mfaEnabled && membership.user.mfaSecret) {
-      const { SignJWT } = await import('jose')
-      const challenge = await new SignJWT({ uid: membership.userId, kind: 'mfa' })
-        .setProtectedHeader({ alg: 'HS256' })
-        .setIssuedAt()
-        .setExpirationTime('5m')
-        .sign(new TextEncoder().encode(process.env.AUTH_SECRET || 'dev-secret-change-me'))
+      const challenge = await createMfaChallenge(membership.userId)
       return ok({ mfaRequired: true, challenge })
     }
 
@@ -52,7 +52,6 @@ export async function POST(req: NextRequest) {
 
     return ok({ user: { name: membership.user.name, email: membership.user.email }, tenant: { name: membership.tenant.name, slug: membership.tenant.slug } })
   } catch (e: unknown) {
-    const { renderError } = await import('@/server/api')
     return renderError(e)
   }
 }

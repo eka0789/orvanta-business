@@ -8,7 +8,24 @@ export { requirePermission, requireAnyPermission } from './permissions'
 
 const COOKIE_NAME = 'businessos_session'
 const SESSION_TTL_HOURS = 8
-const secret = new TextEncoder().encode(process.env.AUTH_SECRET || 'dev-secret-change-me')
+const SESSION_AUDIENCE = 'businessos:session'
+const MFA_AUDIENCE = 'businessos:mfa'
+
+/**
+ * Lazy JWT secret resolver.
+ * Never evaluates at module load so `next build` doesn't crash without runtime env,
+ * while failing fast at runtime if `AUTH_SECRET` is missing in production.
+ */
+export function getJwtSecret(): Uint8Array {
+  const raw = process.env.AUTH_SECRET?.trim()
+  if (!raw) {
+    if (process.env.NODE_ENV === 'production') {
+      throw new Error('AUTH_SECRET environment variable must be set in production')
+    }
+    return new TextEncoder().encode('dev-secret-change-me')
+  }
+  return new TextEncoder().encode(raw)
+}
 
 export interface SessionPayload {
   uid: string   // User.id
@@ -34,11 +51,12 @@ export function hashToken(token: string): string {
 }
 
 export async function createSession(payload: SessionPayload, meta?: { ip?: string; device?: string }): Promise<string> {
-  const token = await new SignJWT({ ...payload, jti: randomBytes(12).toString('hex') })
+  const token = await new SignJWT({ ...payload, kind: 'session', jti: randomBytes(12).toString('hex') })
     .setProtectedHeader({ alg: 'HS256' })
+    .setAudience(SESSION_AUDIENCE)
     .setIssuedAt()
     .setExpirationTime(`${SESSION_TTL_HOURS}h`)
-    .sign(secret)
+    .sign(getJwtSecret())
 
   await prisma.userSession.create({
     data: {
@@ -51,6 +69,26 @@ export async function createSession(payload: SessionPayload, meta?: { ip?: strin
     },
   })
   return token
+}
+
+export async function createMfaChallenge(userId: string): Promise<string> {
+  return new SignJWT({ uid: userId, kind: 'mfa', jti: randomBytes(8).toString('hex') })
+    .setProtectedHeader({ alg: 'HS256' })
+    .setAudience(MFA_AUDIENCE)
+    .setIssuedAt()
+    .setExpirationTime('5m')
+    .sign(getJwtSecret())
+}
+
+export async function verifyMfaChallenge(token: string): Promise<string> {
+  const { payload } = await jwtVerify(token, getJwtSecret(), {
+    audience: MFA_AUDIENCE,
+    algorithms: ['HS256'],
+  })
+  if (payload.kind !== 'mfa' || typeof payload.uid !== 'string' || !payload.uid) {
+    throw new Error('Invalid MFA challenge token')
+  }
+  return payload.uid
 }
 
 export async function setSessionCookie(token: string) {
@@ -66,22 +104,52 @@ export async function setSessionCookie(token: string) {
 
 export async function clearSessionCookie() {
   const store = await cookies()
-  store.set(COOKIE_NAME, '', { httpOnly: true, path: '/', maxAge: 0 })
+  store.set(COOKIE_NAME, '', {
+    httpOnly: true,
+    sameSite: 'lax',
+    secure: process.env.NODE_ENV === 'production',
+    path: '/',
+    maxAge: 0,
+  })
 }
 
-/** Verify JWT + session row (revocation & expiry enforced server-side). */
-async function readToken(): Promise<SessionPayload | null> {
+/** Verify JWT + session row (audience, kind, revocation & expiry enforced server-side). */
+async function verifySessionRow() {
   const store = await cookies()
   const token = store.get(COOKIE_NAME)?.value
   if (!token) return null
   try {
-    const { payload } = await jwtVerify(token, secret)
+    const { payload } = await jwtVerify(token, getJwtSecret(), {
+      audience: SESSION_AUDIENCE,
+      algorithms: ['HS256'],
+    })
+    if (payload.kind !== 'session') return null
     const row = await prisma.userSession.findUnique({ where: { tokenHash: hashToken(token) } })
     if (!row || row.revokedAt || row.expiresAt < new Date()) return null
-    return { uid: payload.uid as string, tid: payload.tid as string, tuid: payload.tuid as string }
+    return {
+      uid: payload.uid as string,
+      tid: payload.tid as string | undefined,
+      tuid: payload.tuid as string | undefined,
+      row,
+    }
   } catch {
     return null
   }
+}
+
+async function readToken(): Promise<SessionPayload | null> {
+  const verified = await verifySessionRow()
+  if (!verified || !verified.tid || !verified.tuid) return null
+  return { uid: verified.uid, tid: verified.tid, tuid: verified.tuid }
+}
+
+/** Verify platform admin session against DB `userSession` (no MFA challenge reuse, no revoked sessions). */
+export async function getPlatformAdminSession(): Promise<{ id: string; name: string; email: string } | null> {
+  const verified = await verifySessionRow()
+  if (!verified) return null
+  const user = await prisma.user.findUnique({ where: { id: verified.uid } })
+  if (!user || !user.isPlatformAdmin || !user.isActive) return null
+  return { id: user.id, name: user.name, email: user.email }
 }
 
 /** Resolve full tenant context from session — never trusts frontend input. */
@@ -97,7 +165,15 @@ export async function getTenantContext(): Promise<TenantContext | null> {
       roles: { include: { role: { include: { permissions: true } } } },
     },
   })
-  if (!membership || !membership.isActive || !membership.user.isActive || membership.tenant.status === 'SUSPENDED') return null
+  if (
+    !membership ||
+    !membership.isActive ||
+    !membership.user.isActive ||
+    membership.tenant.status === 'SUSPENDED' ||
+    membership.tenant.status === 'CANCELLED'
+  ) {
+    return null
+  }
   if (membership.tenantId !== s.tid || membership.userId !== s.uid) return null
 
   const perms = new Set<PermissionKey>()
@@ -132,6 +208,13 @@ export async function getTenantContext(): Promise<TenantContext | null> {
 export async function revokeSession(token: string) {
   await prisma.userSession.updateMany({
     where: { tokenHash: hashToken(token), revokedAt: null },
+    data: { revokedAt: new Date() },
+  })
+}
+
+export async function revokeTenantUserSessions(userId: string, tenantId: string) {
+  await prisma.userSession.updateMany({
+    where: { userId, tenantId, revokedAt: null },
     data: { revokedAt: new Date() },
   })
 }

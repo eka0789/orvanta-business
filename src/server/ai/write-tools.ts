@@ -5,6 +5,7 @@
  * hasil selalu DRAFT/tugas (tidak pernah posting jurnal/mutasi stok langsung).
  * Semua eksekusi tercatat di AIToolExecution + audit log.
  */
+import { z } from 'zod'
 import { prisma } from '@/server/db'
 import { BusinessError } from '@/server/errors'
 import { requirePermission } from '@/server/auth/permissions'
@@ -14,8 +15,16 @@ import { D, DOC_TYPE } from '@/server/domain/enums'
 import { Prisma } from '@prisma/client'
 import type { TenantContext } from '@/server/auth/session'
 
-type Tx = Prisma.TransactionClient
 const PD = Prisma.Decimal
+
+const reorderArgsSchema = z.object({
+  branchId: z.string().min(1),
+  items: z.array(z.object({
+    productId: z.string().min(1),
+    qty: z.number().positive(),
+    estPrice: z.number().nonnegative().default(0),
+  })).min(1).max(100),
+})
 
 export interface WriteToolDef {
   name: string
@@ -67,11 +76,19 @@ export const WRITE_TOOLS: WriteToolDef[] = [
     },
     execute: async (ctx, args) => {
       requirePermission(ctx, 'purchasing.pr.create')
-      const { branchId, items } = args as { branchId: string; items: { productId: string; qty: number; estPrice: number }[] }
-      if (!branchId || !Array.isArray(items) || items.length === 0) throw new BusinessError('VALIDATION_ERROR', 'args tidak lengkap')
+      const parsed = reorderArgsSchema.safeParse(args)
+      if (!parsed.success) throw new BusinessError('VALIDATION_ERROR', 'Argumen draft PR tidak valid')
+      const { branchId, items } = parsed.data
+      const uniqueProductIds = [...new Set(items.map((i) => i.productId))]
       const result = await prisma.$transaction(async (tx) => {
-        const branch = await tx.branch.findFirst({ where: { id: branchId, tenantId: ctx.tenantId } })
+        const [branch, validProducts] = await Promise.all([
+          tx.branch.findFirst({ where: { id: branchId, tenantId: ctx.tenantId } }),
+          tx.product.findMany({ where: { id: { in: uniqueProductIds }, tenantId: ctx.tenantId }, select: { id: true } }),
+        ])
         if (!branch) throw new BusinessError('NOT_FOUND', 'Branch tidak ditemukan')
+        if (validProducts.length !== uniqueProductIds.length) {
+          throw new BusinessError('NOT_FOUND', 'Ada produk yang tidak ditemukan di tenant ini')
+        }
         const code = await nextDocNumber(tx, ctx.tenantId, DOC_TYPE.PR)
         const pr = await tx.purchaseRequest.create({
           data: {
@@ -105,7 +122,7 @@ export const WRITE_TOOLS: WriteToolDef[] = [
       const { title, body, dueDate } = args as { title: string; body?: string; dueDate?: string }
       const task = await prisma.task.create({
         data: {
-          tenantId: ctx.tenantId, title: String(title).slice(0, 200),
+          tenantId: ctx.tenantId, title: String(title || 'Follow-up').slice(0, 200),
           body: body ? String(body).slice(0, 500) : undefined,
           dueDate: dueDate ? new Date(dueDate) : undefined,
           createdBy: `ai:${ctx.userId}`,
@@ -175,6 +192,7 @@ export async function buildWriteProposal(ctx: TenantContext, message: string) {
 
 /** Eksekusi setelah konfirmasi eksplisit manusia dari UI. */
 export async function executeWriteAction(ctx: TenantContext, toolName: string, args: Record<string, unknown>) {
+  requirePermission(ctx, 'ai.use')
   const tenant = await prisma.tenant.findUnique({ where: { id: ctx.tenantId }, select: { aiEnabled: true } })
   if (!tenant?.aiEnabled) throw new BusinessError('FORBIDDEN', 'AI dinonaktifkan untuk tenant ini')
   const tool = WRITE_TOOLS.find((t) => t.name === toolName)

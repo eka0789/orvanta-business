@@ -23,11 +23,14 @@ export async function closeReconciliation(tx: Tx, ctx: TenantContext, reconId: s
     throw new BusinessError('BUSINESS_RULE', `${unmatched.length} baris rekening koran belum dipadankan`)
   }
 
-  // saldo GL akun kas/bank terkait s/d tanggal statement
-  const paymentAccount = await tx.paymentAccount.findUnique({ where: { id: recon.paymentAccountId } })
+  // saldo GL akun kas/bank terkait s/d tanggal statement (POSTED + REVERSED agar reversal net = 0)
+  const paymentAccount = await tx.paymentAccount.findFirst({ where: { id: recon.paymentAccountId, tenantId: ctx.tenantId } })
   if (!paymentAccount) throw new BusinessError('NOT_FOUND', 'Payment account not found')
   const glLines = await tx.journalLine.findMany({
-    where: { accountId: paymentAccount.accountId, entry: { tenantId: ctx.tenantId, status: 'POSTED', entryDate: { lte: recon.statementDate } } },
+    where: {
+      accountId: paymentAccount.accountId,
+      entry: { tenantId: ctx.tenantId, status: { in: ['POSTED', 'REVERSED'] }, entryDate: { lte: recon.statementDate } },
+    },
     select: { debit: true, credit: true },
   })
   const glBalance = glLines.reduce((a, l) => a.plus(new Prisma.Decimal(l.debit)).minus(new Prisma.Decimal(l.credit)), new Prisma.Decimal(0))

@@ -1,4 +1,3 @@
-import { NextRequest } from 'next/server'
 import { z } from 'zod'
 import { withTenant, ok, parseBody, parseQuery, audit } from '@/server/api'
 import { requirePermission } from '@/server/auth/session'
@@ -19,7 +18,7 @@ const listQuery = z.object({
 
 /** GET list — include jumlah item + nama customer/lead (tanpa relation di schema, di-resolve manual). */
 export const GET = withTenant(async (req, ctx) => {
-  requirePermission(ctx, 'sales.order.create')
+  requirePermission(ctx, 'sales.view')
   const q = parseQuery(req, listQuery)
   const where = {
     tenantId: ctx.tenantId,
@@ -87,6 +86,14 @@ export const POST = withTenant(async (req, ctx) => {
   }
 
   const quotation = await prisma.$transaction(async (tx) => {
+    const uniqueProductIds = [...new Set(body.items.map((i) => i.productId))]
+    const validProducts = await tx.product.findMany({
+      where: { id: { in: uniqueProductIds }, tenantId: ctx.tenantId },
+      select: { id: true },
+    })
+    if (validProducts.length !== uniqueProductIds.length) {
+      throw new BusinessError('NOT_FOUND', 'One or more products not found in this tenant')
+    }
     if (body.customerId) {
       const customer = await tx.customer.findFirst({ where: { id: body.customerId, tenantId: ctx.tenantId } })
       if (!customer) throw new BusinessError('NOT_FOUND', 'Customer tidak ditemukan')

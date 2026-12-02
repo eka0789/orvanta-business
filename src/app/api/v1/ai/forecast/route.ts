@@ -1,4 +1,3 @@
-import { NextRequest } from 'next/server'
 import { withTenant, ok } from '@/server/api'
 import { requirePermission } from '@/server/auth/session'
 import { prisma } from '@/server/db'

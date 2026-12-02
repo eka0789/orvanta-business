@@ -5,7 +5,29 @@ import { NextRequest, NextResponse } from 'next/server'
  * Real authentication/authorization is enforced server-side in route handlers
  * (this only checks cookie presence to avoid flashing protected pages).
  */
-const PROTECTED_PREFIXES = ['/', '/products', '/inventory', '/sales', '/purchases', '/finance', '/customers', '/suppliers', '/approvals']
+const PROTECTED_PREFIXES = [
+  '/',
+  '/ai',
+  '/approvals',
+  '/bank-reconciliation',
+  '/billing',
+  '/budgets',
+  '/customers',
+  '/documents',
+  '/expenses',
+  '/finance',
+  '/fixed-assets',
+  '/hr',
+  '/inventory',
+  '/leads',
+  '/platform',
+  '/products',
+  '/purchases',
+  '/quotations',
+  '/sales',
+  '/settings',
+  '/suppliers',
+]
 
 export function middleware(req: NextRequest) {
   const { pathname } = req.nextUrl
@@ -14,7 +36,7 @@ export function middleware(req: NextRequest) {
     return NextResponse.redirect(new URL('/', req.url))
   }
 
-  const isProtected = pathname === '/' || PROTECTED_PREFIXES.some((p) => p !== '/' && pathname.startsWith(p))
+  const isProtected = pathname === '/' || PROTECTED_PREFIXES.some((p) => p !== '/' && (pathname === p || pathname.startsWith(p + '/')))
   if (isProtected && !req.cookies.has('businessos_session')) {
     const login = new URL('/login', req.url)
     return NextResponse.redirect(login)

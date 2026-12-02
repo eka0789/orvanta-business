@@ -9,30 +9,51 @@ import { computeItemTotals, sumTotals } from './doc-math'
 
 type Tx = Prisma.TransactionClient
 
-/** Convert approved PR → new draft PO lines. */
+/** Convert approved PR → new draft PO (validates tenant ownership, computes header totals, marks PR CONVERTED). */
 export async function createOrderFromRequest(tx: Tx, ctx: TenantContext, prId: string, supplierId: string, warehouseId: string) {
-  const pr = await tx.purchaseRequest.findFirst({
-    where: { id: prId, tenantId: ctx.tenantId },
-    include: { items: true },
-  })
+  const [pr, supplier, warehouse] = await Promise.all([
+    tx.purchaseRequest.findFirst({ where: { id: prId, tenantId: ctx.tenantId }, include: { items: true } }),
+    tx.supplier.findFirst({ where: { id: supplierId, tenantId: ctx.tenantId } }),
+    tx.warehouse.findFirst({ where: { id: warehouseId, tenantId: ctx.tenantId } }),
+  ])
   if (!pr) throw new BusinessError('NOT_FOUND', 'Purchase request not found')
   if (pr.status !== 'APPROVED') throw new BusinessError('BUSINESS_RULE', 'Only APPROVED purchase requests can be converted')
+  if (!supplier) throw new BusinessError('NOT_FOUND', 'Supplier not found')
+  if (!warehouse) throw new BusinessError('NOT_FOUND', 'Warehouse not found')
 
-  return tx.purchaseOrder.create({
+  const computedItems = pr.items.map((i) => ({
+    productId: i.productId,
+    qty: i.qty,
+    price: i.estPrice,
+    ...computeItemTotals({ qty: i.qty, price: i.estPrice }),
+  }))
+  const totals = sumTotals(computedItems)
+
+  const po = await tx.purchaseOrder.create({
     data: {
       tenantId: ctx.tenantId,
       code: await nextDocNumber(tx, ctx.tenantId, DOC_TYPE.PO),
       supplierId, warehouseId, orderDate: new Date(),
+      subtotal: totals.subtotal,
+      taxAmount: totals.taxAmount,
+      total: totals.total,
       status: 'DRAFT', createdBy: ctx.userId,
       items: {
-        create: pr.items.map((i) => {
-          const t = computeItemTotals({ qty: i.qty, price: i.estPrice })
-          return { productId: i.productId, qty: i.qty, price: i.estPrice, subtotal: t.subtotal, taxAmount: t.taxAmount, total: t.total }
-        }),
+        create: computedItems.map((i) => ({
+          productId: i.productId,
+          qty: i.qty,
+          price: i.price,
+          subtotal: i.subtotal,
+          taxAmount: i.taxAmount,
+          total: i.total,
+        })),
       },
     },
     include: { items: true },
   })
+
+  await tx.purchaseRequest.update({ where: { id: pr.id }, data: { status: 'CONVERTED' } })
+  return po
 }
 
 export interface ReceiptInput {
@@ -42,7 +63,7 @@ export interface ReceiptInput {
 }
 
 /**
- * Post goods receipt: validates ≤ outstanding ordered qty, moves stock in at PO price,
+ * Post goods receipt: validates ≤ outstanding ordered qty, rejects duplicate lines, moves stock in at PO price,
  * recomputes weighted average. (Inventory journal for purchase happens on supplier
  * invoice posting to keep accrual accounting correct; GR updates stock + WAC only.)
  */
@@ -55,8 +76,14 @@ export async function postGoodsReceipt(tx: Tx, ctx: TenantContext, input: Receip
   if (!['CONFIRMED', 'PARTIALLY_RECEIVED'].includes(po.status)) {
     throw new BusinessError('BUSINESS_RULE', `Purchase order must be confirmed before receiving (current: ${po.status})`)
   }
+  if (!input.lines.length) throw new BusinessError('VALIDATION_ERROR', 'Receipt lines cannot be empty')
 
+  const seenItemIds = new Set<string>()
   for (const l of input.lines) {
+    if (seenItemIds.has(l.purchaseOrderItemId)) {
+      throw new BusinessError('VALIDATION_ERROR', `Duplicate purchaseOrderItemId in receipt lines: ${l.purchaseOrderItemId}`)
+    }
+    seenItemIds.add(l.purchaseOrderItemId)
     const item = po.items.find((i) => i.id === l.purchaseOrderItemId)
     if (!item) throw new BusinessError('NOT_FOUND', `PO item not found: ${l.purchaseOrderItemId}`)
     const outstanding = item.qty.minus(item.receivedQty)
@@ -86,13 +113,17 @@ export async function postGoodsReceipt(tx: Tx, ctx: TenantContext, input: Receip
 
   for (const grItem of gr.items) {
     const poItem = po.items.find((i) => i.id === grItem.purchaseOrderItemId)!
-    if (poItem.product.type === 'SERVICE') continue
-    await applyMovement(tx, ctx, {
-      warehouseId: po.warehouseId, productId: grItem.productId,
-      qty: D(grItem.qty), unitCost: poItem.price,
-      type: 'PURCHASE_RECEIPT', refType: 'GOODS_RECEIPT', refId: gr.id, refNo: code,
-      movedAt: receivedDate,
-    })
+    if (poItem.product.type !== 'SERVICE') {
+      const effectiveCost = D(poItem.qty).gt(0)
+        ? D(poItem.subtotal).div(D(poItem.qty)).toDecimalPlaces(4)
+        : D(poItem.price)
+      await applyMovement(tx, ctx, {
+        warehouseId: po.warehouseId, productId: grItem.productId,
+        qty: D(grItem.qty), unitCost: effectiveCost,
+        type: 'PURCHASE_RECEIPT', refType: 'GOODS_RECEIPT', refId: gr.id, refNo: code,
+        movedAt: receivedDate,
+      })
+    }
     await tx.purchaseOrderItem.update({
       where: { id: poItem.id },
       data: { receivedQty: { increment: D(grItem.qty) } },
@@ -109,7 +140,7 @@ export async function postGoodsReceipt(tx: Tx, ctx: TenantContext, input: Receip
   return { goodsReceipt: posted, purchaseOrder: updatedPo }
 }
 
-/** Post supplier invoice from PO (3-way concept: PO + GR + invoice). Journal: Dr Inventory/Expense + Tax In, Cr AP. */
+/** Post supplier invoice from PO (only uninvoiced received qty). Journal: Dr Inventory + Tax In, Cr AP. */
 export async function postSupplierInvoiceFromOrder(tx: Tx, ctx: TenantContext, p: {
   purchaseOrderId: string; invoiceDate?: Date; documentNo?: string
 }) {
@@ -121,12 +152,16 @@ export async function postSupplierInvoiceFromOrder(tx: Tx, ctx: TenantContext, p
   if (!['PARTIALLY_RECEIVED', 'COMPLETED'].includes(po.status)) {
     throw new BusinessError('BUSINESS_RULE', 'Supplier invoice requires received goods')
   }
-  const billable = po.items.filter((i) => i.receivedQty.greaterThan(0))
-  if (billable.length === 0) throw new BusinessError('BUSINESS_RULE', 'Nothing received to invoice')
+  const billableItems = po.items
+    .map((i) => ({ item: i, billableQty: D(i.receivedQty).minus(D(i.invoicedQty)) }))
+    .filter((x) => x.billableQty.greaterThan(0))
+  if (billableItems.length === 0) {
+    throw new BusinessError('BUSINESS_RULE', 'Nothing uninvoiced received to invoice')
+  }
 
-  const items = billable.map((i) => {
-    const t = computeItemTotals({ qty: i.receivedQty, price: i.price, discountPercent: i.discountPercent, taxRatePercent: i.taxRatePercent })
-    return { productId: i.productId, qty: i.receivedQty, price: i.price, discountPercent: i.discountPercent, taxRatePercent: i.taxRatePercent, ...t }
+  const items = billableItems.map(({ item: i, billableQty }) => {
+    const t = computeItemTotals({ qty: billableQty, price: i.price, discountPercent: i.discountPercent, taxRatePercent: i.taxRatePercent })
+    return { productId: i.productId, qty: billableQty, price: i.price, discountPercent: i.discountPercent, taxRatePercent: i.taxRatePercent, ...t }
   })
   const totals = sumTotals(items)
   const invoiceDate = p.invoiceDate ?? new Date()
@@ -145,7 +180,15 @@ export async function postSupplierInvoiceFromOrder(tx: Tx, ctx: TenantContext, p
     },
   })
 
-  const accounts = await mapAccounts(tx, ctx.tenantId, ['AP', 'INVENTORY', 'TAX_IN'])
+  for (const it of billableItems) {
+    await tx.purchaseOrderItem.update({
+      where: { id: it.item.id },
+      data: { invoicedQty: { increment: it.billableQty } },
+    })
+  }
+
+  const mapKeys = totals.taxAmount.greaterThan(0) ? ['AP', 'INVENTORY', 'TAX_IN'] : ['AP', 'INVENTORY']
+  const accounts = await mapAccounts(tx, ctx.tenantId, mapKeys)
   const entry = await postJournal(tx, ctx, {
     date: invoiceDate,
     description: `Supplier invoice ${code} (${po.code})`,
@@ -182,7 +225,20 @@ export async function postSupplierPayment(tx: Tx, ctx: TenantContext, input: Sup
   if (!allocTotal.eq(amount)) {
     throw new BusinessError('BUSINESS_RULE', `Allocation total (${allocTotal.toFixed(2)}) must equal payment amount (${amount.toFixed(2)})`)
   }
-  const paymentAccount = await tx.paymentAccount.findFirst({ where: { id: input.paymentAccountId, tenantId: ctx.tenantId } })
+
+  const seenInvoices = new Set<string>()
+  for (const al of input.allocations) {
+    if (seenInvoices.has(al.invoiceId)) {
+      throw new BusinessError('VALIDATION_ERROR', `Duplicate invoiceId in allocations: ${al.invoiceId}`)
+    }
+    seenInvoices.add(al.invoiceId)
+  }
+
+  const [supplier, paymentAccount] = await Promise.all([
+    tx.supplier.findFirst({ where: { id: input.supplierId, tenantId: ctx.tenantId } }),
+    tx.paymentAccount.findFirst({ where: { id: input.paymentAccountId, tenantId: ctx.tenantId } }),
+  ])
+  if (!supplier) throw new BusinessError('NOT_FOUND', 'Supplier not found')
   if (!paymentAccount) throw new BusinessError('NOT_FOUND', 'Payment account not found')
 
   const code = await nextDocNumber(tx, ctx.tenantId, DOC_TYPE.SP)
@@ -198,6 +254,9 @@ export async function postSupplierPayment(tx: Tx, ctx: TenantContext, input: Sup
   for (const al of input.allocations) {
     const invoice = await tx.supplierInvoice.findFirst({ where: { id: al.invoiceId, tenantId: ctx.tenantId } })
     if (!invoice) throw new BusinessError('NOT_FOUND', `Invoice not found: ${al.invoiceId}`)
+    if (invoice.supplierId !== input.supplierId) {
+      throw new BusinessError('BUSINESS_RULE', `Invoice ${invoice.code} does not belong to supplier ${supplier.code}`)
+    }
     if (!['POSTED', 'PARTIALLY_PAID'].includes(invoice.status)) {
       throw new BusinessError('BUSINESS_RULE', `Invoice ${invoice.code} is not open for payment (status: ${invoice.status})`)
     }

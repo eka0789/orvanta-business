@@ -12,12 +12,29 @@ import { rateLimit } from '@/server/api'
 import type { TenantContext } from '@/server/auth/session'
 import { isAIConfigured, chatComplete, AI_SYSTEM_PROMPT, type ChatMessage } from './provider'
 import { findTool, AI_TOOLS, type ToolDef } from './tools'
-import { findWriteIntent, buildWriteProposal, executeWriteAction } from './write-tools'
+import { buildWriteProposal } from './write-tools'
 
 function fmtRp(v: string | number): string {
   const n = typeof v === 'number' ? v : Number.parseFloat(v)
   if (Number.isNaN(n)) return String(v)
   return `Rp ${new Intl.NumberFormat('id-ID', { maximumFractionDigits: 0 }).format(Math.round(n))}`
+}
+
+/** Ekstrak argumen terstruktur (days / productCode) dari pertanyaan bahasa natural. */
+export function extractToolArgs(toolName: string, message: string): Record<string, unknown> {
+  if (toolName === 'forecast_product') {
+    const skuMatch = message.match(/\b([A-Za-z]{1,8}(?:-[A-Za-z0-9]{1,12})+)\b/)
+    return skuMatch ? { productCode: skuMatch[1].toUpperCase() } : {}
+  }
+  const dayMatch = message.match(/(\d{1,3})\s*(?:hari|day|days)\b/i)
+  if (dayMatch) {
+    const n = Math.min(Math.max(Number.parseInt(dayMatch[1], 10), 1), 365)
+    return { days: n }
+  }
+  if (/\b(?:minggu|week)\b/i.test(message)) return { days: 7 }
+  if (/\b(?:kuartal|quarter|triwulan)\b/i.test(message)) return { days: 90 }
+  if (/\b(?:tahun|year)\b/i.test(message)) return { days: 365 }
+  return { days: 30 }
 }
 
 async function executeTool(ctx: TenantContext, tool: ToolDef, args: unknown): Promise<unknown> {
@@ -57,11 +74,13 @@ function localNarrative(question: string, tool: ToolDef, data: unknown, tenantNa
   lines.push(`**Ringkasan** — menjawab: "${question}"`)
   lines.push('')
   if (obj.sekarang) {
-    const cur = obj.sekarang as { revenue: string; netProfit: string; expense: string; marginPercent: string }
-    const prev = obj.periodeSebelumnya as { revenue: string; netProfit: string }
+    const cur = obj.sekarang as { revenue: string; netProfit?: string; expense?: string; marginPercent?: string }
+    const prev = obj.periodeSebelumnya as { revenue: string; netProfit?: string }
     lines.push(`**Angka pendukung**`)
     lines.push(`- Pendapatan: ${fmtRp(cur.revenue)} (periode sebelumnya ${fmtRp(prev.revenue)})`)
-    lines.push(`- Beban: ${fmtRp(cur.expense)} · Laba bersih: ${fmtRp(cur.netProfit)} (margin ${cur.marginPercent}%)`)
+    if (cur.expense !== undefined && cur.netProfit !== undefined) {
+      lines.push(`- Beban: ${fmtRp(cur.expense)} · Laba bersih: ${fmtRp(cur.netProfit)} (margin ${cur.marginPercent ?? '0'}%)`)
+    }
   } else if (obj.totalNilaiPersediaan) {
     lines.push(`**Angka pendukung**`)
     lines.push(`- Total nilai persediaan: ${fmtRp(obj.totalNilaiPersediaan as string)}`)
@@ -146,7 +165,7 @@ export async function aiChat(ctx: TenantContext, input: { message: string; conve
     ].join('\n')
   } else {
     toolName = tool.name
-    const data = await executeTool(ctx, tool, { days: 30 })
+    const data = await executeTool(ctx, tool, extractToolArgs(tool.name, message))
     if (isAIConfigured()) {
       const contextJson = JSON.stringify(data).slice(0, 6000)
       const messages: ChatMessage[] = [
@@ -182,4 +201,3 @@ export async function getConversation(ctx: TenantContext, conversationId: string
 }
 
 export { findWriteIntent, executeWriteAction } from './write-tools'
-

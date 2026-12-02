@@ -1,8 +1,8 @@
-import { NextRequest } from 'next/server'
 import { z } from 'zod'
 import bcrypt from 'bcryptjs'
-import { withTenant, ok, parseBody, audit } from '@/server/api'
+import { withTenant, ok, fail, parseBody, audit } from '@/server/api'
 import { requirePermission } from '@/server/auth/session'
+import { revokeTenantUserSessions } from '@/server/auth/session'
 import { prisma } from '@/server/db'
 import { requireWithinPlanLimits } from '@/server/auth/entitlement'
 
@@ -27,7 +27,7 @@ export const GET = withTenant(async (_req, ctx) => {
       id: m.id,
       email: m.user.email,
       name: m.user.name,
-      isActive: m.user.isActive,
+      isActive: m.isActive,
       lastLoginAt: m.user.lastLoginAt,
       roles: m.roles.map((r) => ({ code: r.role.code, name: r.role.name })),
     })),
@@ -48,13 +48,13 @@ export const POST = withTenant(async (req, ctx) => {
   await requireWithinPlanLimits(ctx.tenantId, 'user')
   const body = await parseBody(req, inviteSchema)
   const role = await prisma.role.findFirst({ where: { tenantId: ctx.tenantId, code: body.roleCode } })
-  if (!role) return ok({ error: 'ROLE_NOT_FOUND' }, 404)
+  if (!role) return fail('NOT_FOUND', 'Role not found', 404)
   const existing = await prisma.user.findUnique({ where: { email: body.email.toLowerCase() } })
   if (existing) {
     const alreadyMember = await prisma.tenantUser.findFirst({
       where: { tenantId: ctx.tenantId, userId: existing.id },
     })
-    if (alreadyMember) return ok({ error: 'ALREADY_MEMBER' }, 409)
+    if (alreadyMember) return fail('CONFLICT', 'User is already a member of this tenant', 409)
     // user global sudah ada (mis. dari tenant lain) → tambahkan membership saja
     const membership = await prisma.tenantUser.create({ data: { tenantId: ctx.tenantId, userId: existing.id } })
     await prisma.userRole.create({ data: { userId: membership.id, roleId: role.id, tenantId: ctx.tenantId } })
@@ -75,7 +75,7 @@ const patchSchema = z.object({
   roleCode: z.string().optional(),
 })
 
-/** Aktifkan/nonaktifkan anggota, atau ganti role. */
+/** Aktifkan/nonaktifkan anggota (tenant-scoped), atau ganti role. */
 export const PATCH = withTenant(async (req, ctx) => {
   requirePermission(ctx, 'users.manage')
   const body = await parseBody(req, patchSchema)
@@ -83,21 +83,18 @@ export const PATCH = withTenant(async (req, ctx) => {
     where: { id: body.membershipId, tenantId: ctx.tenantId },
     include: { user: true },
   })
-  if (!membership) return ok({ error: 'NOT_FOUND' }, 404)
+  if (!membership) return fail('NOT_FOUND', 'Membership not found', 404)
 
   if (body.isActive !== undefined) {
-    await prisma.user.update({ where: { id: membership.userId }, data: { isActive: body.isActive } })
+    await prisma.tenantUser.update({ where: { id: membership.id }, data: { isActive: body.isActive } })
     if (!body.isActive) {
-      // revokesi semua sesi aktif user saat dinonaktifkan
-      await prisma.userSession.updateMany({
-        where: { userId: membership.userId, revokedAt: null },
-        data: { revokedAt: new Date() },
-      })
+      // revoke sesi aktif user hanya untuk tenant ini (tidak mengganggu tenant lain)
+      await revokeTenantUserSessions(membership.userId, ctx.tenantId)
     }
   }
   if (body.roleCode) {
     const role = await prisma.role.findFirst({ where: { tenantId: ctx.tenantId, code: body.roleCode } })
-    if (!role) return ok({ error: 'ROLE_NOT_FOUND' }, 404)
+    if (!role) return fail('NOT_FOUND', 'Role not found', 404)
     await prisma.userRole.deleteMany({ where: { userId: membership.id, tenantId: ctx.tenantId } })
     await prisma.userRole.create({ data: { userId: membership.id, roleId: role.id, tenantId: ctx.tenantId } })
   }

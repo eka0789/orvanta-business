@@ -1,6 +1,5 @@
-import { NextRequest } from 'next/server'
 import { z } from 'zod'
-import { withTenant, ok, parseBody, audit } from '@/server/api'
+import { withTenant, ok, fail, parseBody, audit } from '@/server/api'
 import { requirePermission } from '@/server/auth/session'
 import { prisma } from '@/server/db'
 import { confirmSalesOrder, postDelivery, postInvoiceFromOrder } from '@/server/services/sales-service'
@@ -18,7 +17,7 @@ export const GET = withTenant(async (_req, ctx, params) => {
       invoices: { select: { id: true, code: true, status: true, total: true, paidAmount: true, invoiceDate: true, dueDate: true } },
     },
   })
-  if (!so) return ok({ error: 'NOT_FOUND' }, 404)
+  if (!so) return fail('NOT_FOUND', 'Sales order not found', 404)
   return ok(so)
 })
 
@@ -32,7 +31,7 @@ const actionSchema = z.object({
 export const POST = withTenant(async (req, ctx, params) => {
   const body = await parseBody(req, actionSchema)
   const so = await prisma.salesOrder.findFirst({ where: { id: params.id, tenantId: ctx.tenantId } })
-  if (!so) return ok({ error: 'NOT_FOUND' }, 404)
+  if (!so) return fail('NOT_FOUND', 'Sales order not found', 404)
 
   if (body.action === 'confirm') {
     requirePermission(ctx, 'sales.order.update')

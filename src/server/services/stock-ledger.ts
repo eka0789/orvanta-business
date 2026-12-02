@@ -18,14 +18,12 @@ export interface MovementInput {
   movedAt?: Date
 }
 
-
 /**
  * Apply one stock movement inside the caller's DB transaction.
  * Guarantees (per master spec Module C):
  *  - immutable ledger row + atomic balance update (same transaction)
  *  - weighted-average cost recomputed on inbound
- *  - negative stock prevented (tenant policy: enabled by default)
- * Caller MUST wrap in prisma.$transaction — row-locking note in ADR-002.
+ *  - negative stock and consuming reserved stock prevented
  */
 export async function applyMovement(tx: Tx, ctx: TenantContext, input: MovementInput) {
   const qty = D(input.qty)
@@ -45,8 +43,10 @@ export async function applyMovement(tx: Tx, ctx: TenantContext, input: MovementI
   })
 
   const onHand = balance ? D(balance.qtyOnHand) : D(0)
+  const reserved = balance ? D(balance.qtyReserved) : D(0)
   const currentAvg = balance ? D(balance.avgCost) : D(0)
   const unitCost = D(input.unitCost ?? 0)
+  if (unitCost.lessThan(0)) throw new BusinessError('BUSINESS_RULE', 'Unit cost cannot be negative')
 
   let newOnHand: Prisma.Decimal
   let newAvg: Prisma.Decimal
@@ -57,13 +57,20 @@ export async function applyMovement(tx: Tx, ctx: TenantContext, input: MovementI
     newOnHand = onHand.plus(qty)
     newAvg = newOnHand.isZero() ? D(0) : totalValue.div(newOnHand)
   } else {
-    // outbound → keep avg cost, check negative stock
+    // outbound → keep avg cost, check negative stock & reserved stock protection
     newOnHand = onHand.plus(qty)
     newAvg = currentAvg
     if (newOnHand.lessThan(0)) {
       throw new BusinessError(
         'BUSINESS_RULE',
         `Insufficient stock for ${product.code} in warehouse ${warehouse.code}: on hand ${onHand.toFixed(2)}, requested ${qty.abs().toFixed(2)}`,
+      )
+    }
+    if (newOnHand.lessThan(reserved)) {
+      const available = onHand.minus(reserved)
+      throw new BusinessError(
+        'BUSINESS_RULE',
+        `Insufficient unreserved stock for ${product.code} in warehouse ${warehouse.code}: available ${available.toFixed(2)} (${reserved.toFixed(2)} reserved), requested ${qty.abs().toFixed(2)}`,
       )
     }
   }

@@ -52,7 +52,6 @@ async function main() {
 
   // 5. master data
   const master = await call('GET', '/master')
-  const product = master?.data?.products ?? []
   const goods = (await call('GET', '/products?pageSize=10'))?.data?.items.filter((p) => p.type === 'GOODS')
   const warehouses = master?.data?.warehouses ?? []
   const customers = master?.data?.customers ?? []

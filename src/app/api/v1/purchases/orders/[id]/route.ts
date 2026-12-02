@@ -1,4 +1,4 @@
-import { withTenant, ok } from '@/server/api'
+import { withTenant, ok, fail } from '@/server/api'
 import { requirePermission } from '@/server/auth/session'
 import { prisma } from '@/server/db'
 
@@ -26,6 +26,6 @@ export const GET = withTenant(async (_req, ctx, params) => {
       },
     },
   })
-  if (!po) return ok({ error: 'NOT_FOUND' }, 404)
+  if (!po) return fail('NOT_FOUND', 'Purchase order not found', 404)
   return ok(po)
 })

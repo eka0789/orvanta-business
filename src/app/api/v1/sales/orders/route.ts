@@ -1,4 +1,3 @@
-import { NextRequest } from 'next/server'
 import { z } from 'zod'
 import { Prisma } from '@prisma/client'
 import { withTenant, ok, parseBody, parseQuery, audit } from '@/server/api'
@@ -7,6 +6,7 @@ import { prisma } from '@/server/db'
 import { requireEntitlement } from '@/server/auth/entitlement'
 import { nextDocNumber } from '@/server/services/numbering'
 import { computeItemTotals, sumTotals } from '@/server/services/doc-math'
+import { assertCreditLimit } from '@/server/services/sales-service'
 import { D, DOC_TYPE } from '@/server/domain/enums'
 import { BusinessError } from '@/server/errors'
 
@@ -61,35 +61,26 @@ export const POST = withTenant(async (req, ctx) => {
   const body = await parseBody(req, createSchema)
 
   const so = await prisma.$transaction(async (tx) => {
-    const [customer, warehouse] = await Promise.all([
+    const uniqueProductIds = [...new Set(body.items.map((i) => i.productId))]
+    const [customer, warehouse, validProducts] = await Promise.all([
       tx.customer.findFirst({ where: { id: body.customerId, tenantId: ctx.tenantId } }),
       tx.warehouse.findFirst({ where: { id: body.warehouseId, tenantId: ctx.tenantId } }),
+      tx.product.findMany({ where: { id: { in: uniqueProductIds }, tenantId: ctx.tenantId }, select: { id: true } }),
     ])
     if (!customer) throw new BusinessError('NOT_FOUND', 'Customer not found')
     if (!warehouse) throw new BusinessError('NOT_FOUND', 'Warehouse not found')
-
-    // FR-005: credit limit — eksposur (AR outstanding + SO aktif) + SO baru ≤ creditLimit (0 = tanpa batas)
-    if (Number(customer.creditLimit) > 0) {
-      const openInv = await tx.salesInvoice.aggregate({
-        _sum: { total: true, paidAmount: true, returnedAmount: true },
-        where: { tenantId: ctx.tenantId, customerId: customer.id, status: { in: ['POSTED', 'PARTIALLY_PAID'] } },
-      })
-      const openSo = await tx.salesOrder.aggregate({
-        _sum: { total: true },
-        where: { tenantId: ctx.tenantId, customerId: customer.id, status: { in: ['CONFIRMED', 'PARTIALLY_DELIVERED'] } },
-      })
-      const exposure = new Prisma.Decimal(openInv._sum.total ?? 0)
-        .minus(new Prisma.Decimal(openInv._sum.paidAmount ?? 0))
-        .minus(new Prisma.Decimal(openInv._sum.returnedAmount ?? 0))
-        .plus(new Prisma.Decimal(openSo._sum.total ?? 0))
-      const itemsTotal = body.items.reduce((a, i) => a + i.qty * i.price, 0)
-      if (exposure.plus(itemsTotal).gt(customer.creditLimit)) {
-        throw new BusinessError('CREDIT_LIMIT_EXCEEDED', `Credit limit ${customer.creditLimit.toFixed(2)} terlampaui: eksposur ${exposure.toFixed(2)} + order baru ${itemsTotal.toFixed(2)}`)
-      }
+    if (validProducts.length !== uniqueProductIds.length) {
+      throw new BusinessError('NOT_FOUND', 'One or more products not found in this tenant')
     }
 
     const items = body.items.map((i) => ({ ...i, ...computeItemTotals(i) }))
     const totals = sumTotals(items)
+
+    // FR-005: credit limit — eksposur (AR outstanding + SO aktif) + SO baru ≤ creditLimit (0 = tanpa batas)
+    if (body.paymentType === 'CREDIT') {
+      await assertCreditLimit(tx, ctx.tenantId, customer.id, totals.total)
+    }
+
     const code = await nextDocNumber(tx, ctx.tenantId, DOC_TYPE.SO)
 
     return tx.salesOrder.create({

@@ -15,12 +15,17 @@ export function fail(code: string, message: string, status: number, details?: un
 function statusFor(code: string): number {
   switch (code) {
     case 'UNAUTHORIZED': return 401
-    case 'FORBIDDEN': return 403
+    case 'FORBIDDEN':
+    case 'ENTITLEMENT_REQUIRED':
+    case 'PLAN_LIMIT': return 403
     case 'NOT_FOUND': return 404
     case 'CONFLICT': return 409
-    case 'RATE_LIMITED': return 429
     case 'VALIDATION_ERROR':
-    case 'BUSINESS_RULE': return 422
+    case 'BUSINESS_RULE':
+    case 'CREDIT_LIMIT_EXCEEDED': return 422
+    case 'RATE_LIMITED':
+    case 'AI_QUOTA_EXCEEDED': return 429
+    case 'INTERNAL': return 500
     default: return 400
   }
 }
@@ -68,7 +73,7 @@ export function parseQuery<T>(req: NextRequest, schema: ZodSchema<T>): T {
   return schema.parse(obj)
 }
 
-/** Idempotency support for transactional POSTs. */
+/** Idempotency support for transactional POSTs (cleans PROCESSING lock on failure & checks endpoint). */
 export async function withIdempotency<T>(
   ctx: TenantContext,
   req: NextRequest,
@@ -81,11 +86,16 @@ export async function withIdempotency<T>(
   const existing = await prisma.idempotencyKey.findUnique({
     where: { tenantId_key: { tenantId: ctx.tenantId, key } },
   })
-  if (existing?.status === 'DONE') {
-    return { result: JSON.parse(existing.responseJson!) as T, replayed: true }
-  }
-  if (existing?.status === 'PROCESSING') {
-    throw new BusinessError('CONFLICT', 'Request with this Idempotency-Key is still processing')
+  if (existing) {
+    if (existing.endpoint !== endpoint) {
+      throw new BusinessError('CONFLICT', 'Idempotency-Key already used for a different endpoint')
+    }
+    if (existing.status === 'DONE') {
+      return { result: JSON.parse(existing.responseJson ?? 'null') as T, replayed: true }
+    }
+    if (existing.status === 'PROCESSING') {
+      throw new BusinessError('CONFLICT', 'Request with this Idempotency-Key is still processing')
+    }
   }
   try {
     await prisma.idempotencyKey.create({
@@ -94,18 +104,33 @@ export async function withIdempotency<T>(
   } catch {
     throw new BusinessError('CONFLICT', 'Duplicate Idempotency-Key')
   }
-  const result = await fn()
-  await prisma.idempotencyKey.update({
-    where: { tenantId_key: { tenantId: ctx.tenantId, key } },
-    data: { status: 'DONE', responseJson: JSON.stringify(result) },
-  })
-  return { result, replayed: false }
+  try {
+    const result = await fn()
+    await prisma.idempotencyKey.update({
+      where: { tenantId_key: { tenantId: ctx.tenantId, key } },
+      data: { status: 'DONE', responseJson: JSON.stringify(result) },
+    })
+    return { result, replayed: false }
+  } catch (err) {
+    await prisma.idempotencyKey.deleteMany({
+      where: { tenantId: ctx.tenantId, key, status: 'PROCESSING' },
+    })
+    throw err
+  }
 }
 
-// ── naive in-memory rate limiter (per process; Redis in production) ──
+// ── in-memory rate limiter with periodic expired-bucket cleanup ──
 const buckets = new Map<string, { count: number; resetAt: number }>()
+let lastCleanupAt = Date.now()
+
 export function rateLimit(identifier: string, limit: number, windowMs: number) {
   const now = Date.now()
+  if (buckets.size > 500 || now - lastCleanupAt > 60_000) {
+    lastCleanupAt = now
+    for (const [k, v] of buckets) {
+      if (v.resetAt < now) buckets.delete(k)
+    }
+  }
   const b = buckets.get(identifier)
   if (!b || b.resetAt < now) {
     buckets.set(identifier, { count: 1, resetAt: now + windowMs })
