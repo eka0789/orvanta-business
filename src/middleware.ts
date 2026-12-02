@@ -44,7 +44,7 @@ const CSP = [
 export function middleware(req: NextRequest) {
   const { pathname, searchParams } = req.nextUrl
 
-  if (pathname === '/login' && req.cookies.has('businessos_session') && searchParams.get('expired') !== '1') {
+  if ((pathname === '/login' || pathname === '/register') && req.cookies.has('businessos_session') && searchParams.get('expired') !== '1') {
     return NextResponse.redirect(new URL('/', req.url))
   }
 

@@ -194,6 +194,18 @@ async function main() {
   const xl = await fetch(`${base}/api/v1/exports/excel`, { method: 'POST', headers: { 'Content-Type': 'application/json', cookie }, body: JSON.stringify({ filename: 'smoke-test', headers: ['Kode', 'Nama'], rows: [['A1', 'Baris Satu']] }) })
   check('excel export returns xlsx', xl.ok && (xl.headers.get('content-type') ?? '').includes('spreadsheetml'))
 
+  // 9i. Enterprise endpoints (health, branches, audit-logs, accounting settings, consolidation)
+  const health = await fetch(`${base}/api/v1/health`)
+  check('healthcheck endpoint returns 200', health.ok)
+  const branchList = await call('GET', '/branches')
+  check('branches list returns array', Array.isArray(branchList?.data?.items))
+  const auditList = await call('GET', '/audit-logs?pageSize=5')
+  check('audit logs list returns array', Array.isArray(auditList?.data?.items))
+  const accSettings = await call('GET', '/settings/accounting')
+  check('accounting settings returns COA + mappings', Array.isArray(accSettings?.data?.accounts) && Array.isArray(accSettings?.data?.mappings))
+  const consol = await call('POST', '/companies/consolidation', { from: '2026-01-01', to: '2026-12-31' }, 200)
+  check('consolidation returns companies + consolidated summary', Array.isArray(consol?.data?.companies) && !!consol?.data?.consolidated)
+
   // 9e. RBAC: finance staff cannot manage users
   cookie = ''
   await call('POST', '/auth/login', { email: 'finance2@nusantara.co.id', password: 'password123' }, 200)

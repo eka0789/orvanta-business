@@ -9,6 +9,8 @@
     "lint": "eslint",
     "db:push": "prisma db push",
     "db:seed": "tsx prisma/seed.ts",
+    "db:backup": "node scripts/backup-db.mjs",
+    "cron:maintenance": "node scripts/run-maintenance.mjs",
     "test": "node scripts/prepare-test-db.mjs && vitest run",
     "test:live": "node scripts/smoke-test.mjs",
     "postinstall": "prisma generate"

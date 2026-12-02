@@ -14,7 +14,7 @@ COPY --from=deps /app/node_modules ./node_modules
 COPY . .
 # Switch Prisma provider to postgresql when building for Postgres deployment
 RUN if [ "$DB_PROVIDER" = "postgresql" ]; then \
-      sed -i 's/provider = "sqlite"/provider = "postgresql"/' prisma/schema.prisma; \
+      node scripts/prepare-postgres-schema.mjs; \
     fi
 ENV NEXT_TELEMETRY_DISABLED=1
 # dummy DATABASE_URL for build-time env validation; real value injected at runtime
@@ -33,8 +33,9 @@ COPY --from=builder --chown=businessos:businessos /app/node_modules/.prisma ./no
 COPY --from=builder --chown=businessos:businessos /app/node_modules/prisma ./node_modules/prisma
 COPY --from=builder --chown=businessos:businessos /app/node_modules/@prisma ./node_modules/@prisma
 COPY --from=builder --chown=businessos:businessos /app/scripts ./scripts
+RUN chmod +x /app/scripts/docker-entrypoint.sh
 USER businessos
 EXPOSE 3000
 HEALTHCHECK --interval=30s --timeout=5s --retries=3 \
   CMD wget -qO- http://127.0.0.1:3000/api/v1/health > /dev/null || exit 1
-CMD ["node", "server.js"]
+ENTRYPOINT ["/app/scripts/docker-entrypoint.sh"]

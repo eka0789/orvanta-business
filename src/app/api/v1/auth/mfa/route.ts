@@ -1,6 +1,6 @@
 import { NextRequest } from 'next/server'
 import { z } from 'zod'
-import { ok, parseBody, fail, renderError, rateLimit } from '@/server/api'
+import { ok, parseBody, fail, renderError, rateLimitDistributed } from '@/server/api'
 import { getTenantContext } from '@/server/auth/session'
 import { prisma } from '@/server/db'
 import { generateTotpSecret, otpauthUrl, verifyTotp } from '@/server/auth/totp'
@@ -38,7 +38,7 @@ export const POST = async (req: NextRequest) => {
   try {
     const user = await ctxUser()
     if (!user) return fail('UNAUTHORIZED', 'Authentication required', 401)
-    rateLimit(`mfa-setup:${user.id}`, 10, 60_000)
+    await rateLimitDistributed(`mfa-setup:${user.id}`, 10, 60_000)
     const { code } = await parseBody(req, verifySchema)
     if (!user.mfaSecret) return fail('VALIDATION_ERROR', 'Setup MFA belum dimulai', 422)
     if (!verifyTotp(user.mfaSecret, code)) return fail('VALIDATION_ERROR', 'Kode TOTP salah', 422)
@@ -54,7 +54,7 @@ export const DELETE = async (req: NextRequest) => {
   try {
     const user = await ctxUser()
     if (!user) return fail('UNAUTHORIZED', 'Authentication required', 401)
-    rateLimit(`mfa-disable:${user.id}`, 10, 60_000)
+    await rateLimitDistributed(`mfa-disable:${user.id}`, 10, 60_000)
     const { code } = await parseBody(req, verifySchema)
     if (!user.mfaSecret || !verifyTotp(user.mfaSecret, code)) return fail('VALIDATION_ERROR', 'Kode TOTP salah', 422)
     await prisma.user.update({ where: { id: user.id }, data: { mfaEnabled: false, mfaSecret: null } })

@@ -8,7 +8,7 @@ import { useSession } from '@/lib/session'
 import { Button, Card, CardHeader, PageHeader, EmptyState, ErrorState, Field, Input, Textarea, Toolbar, Table, THead, TH, TBody, TR, TD, TableSkeleton, Pagination } from '@/components/ui'
 import { useToast } from '@/components/toast'
 import { useConfirm } from '@/components/confirm'
-import { BookOpen, HelpCircle, Plus, Search, Send, Sparkles, Trash2 } from 'lucide-react'
+import { BookOpen, Download, HelpCircle, Plus, Search, Send, Sparkles, Trash2, Upload } from 'lucide-react'
 
 interface DocRow {
   id: string
@@ -17,6 +17,7 @@ interface DocRow {
   fileName: string | null
   mimeType: string | null
   sizeBytes: number
+  storageKey?: string | null
   content: string
   createdAt: string
   _count: { chunks: number }
@@ -51,8 +52,10 @@ export default function DocumentsPage() {
   const [page, setPage] = useState(1)
   const [search, setSearch] = useState('')
   const [showForm, setShowForm] = useState(false)
+  const [uploadMode, setUploadMode] = useState<'PASTE' | 'UPLOAD'>('PASTE')
   const [formTitle, setFormTitle] = useState('')
   const [formContent, setFormContent] = useState('')
+  const [selectedFile, setSelectedFile] = useState<File | null>(null)
 
   const canManage = !!session?.permissions.includes('documents.manage')
   const canView = !!session?.permissions.includes('documents.view')
@@ -64,19 +67,39 @@ export default function DocumentsPage() {
   })
 
   const create = useMutation({
-    mutationFn: () => api<{ id: string; chunkCount: number }>('/documents', {
-      method: 'POST',
-      body: JSON.stringify({
-        title: formTitle.trim(),
-        content: formContent,
-        sourceType: 'PASTE',
-        sizeBytes: formContent.length,
-      }),
-    }),
+    mutationFn: async () => {
+      if (uploadMode === 'UPLOAD') {
+        if (!selectedFile) throw new Error('Pilih file untuk diunggah')
+        const fd = new FormData()
+        fd.append('file', selectedFile)
+        fd.append('title', formTitle.trim() || selectedFile.name)
+        if (formContent.trim()) fd.append('content', formContent.trim())
+        const res = await fetch('/api/v1/documents', {
+          method: 'POST',
+          credentials: 'same-origin',
+          body: fd,
+        })
+        const json = (await res.json()) as { ok?: boolean; data?: { id: string; chunkCount: number }; error?: { message?: string } }
+        if (!res.ok || !json.ok || !json.data) {
+          throw new Error(json.error?.message ?? 'Upload dokumen gagal')
+        }
+        return json.data
+      }
+      return api<{ id: string; chunkCount: number }>('/documents', {
+        method: 'POST',
+        body: JSON.stringify({
+          title: formTitle.trim(),
+          content: formContent,
+          sourceType: 'PASTE',
+          sizeBytes: formContent.length,
+        }),
+      })
+    },
     onSuccess: (res) => {
       qc.invalidateQueries({ queryKey: ['documents'] })
       setFormTitle('')
       setFormContent('')
+      setSelectedFile(null)
       setShowForm(false)
       toast.success('Dokumen ditambahkan', `Diindeks menjadi ${res.chunkCount} chunk.`)
     },
@@ -120,7 +143,10 @@ export default function DocumentsPage() {
     ask.mutate(q)
   }
 
-  const contentValid = formTitle.trim().length >= 2 && formContent.trim().length >= 30
+  const contentValid =
+    uploadMode === 'UPLOAD'
+      ? Boolean(selectedFile)
+      : formTitle.trim().length >= 2 && formContent.trim().length >= 30
 
   if (sessionLoading) {
     return (
@@ -184,29 +210,56 @@ export default function DocumentsPage() {
                   className="grid grid-cols-1 gap-4 p-5"
                   onSubmit={(e) => { e.preventDefault(); if (contentValid) create.mutate() }}
                 >
-                  <Field label="Judul *">
+                  <div className="inline-flex w-fit gap-1 rounded-lg bg-slate-100 p-1 dark:bg-slate-800">
+                    <button
+                      type="button"
+                      onClick={() => setUploadMode('PASTE')}
+                      className={cn('rounded-md px-3 py-1 text-xs font-medium', uploadMode === 'PASTE' ? 'bg-white text-slate-900 shadow-sm dark:bg-slate-900 dark:text-slate-100' : 'text-slate-500')}
+                    >
+                      Paste Teks
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setUploadMode('UPLOAD')}
+                      className={cn('inline-flex items-center gap-1 rounded-md px-3 py-1 text-xs font-medium', uploadMode === 'UPLOAD' ? 'bg-white text-slate-900 shadow-sm dark:bg-slate-900 dark:text-slate-100' : 'text-slate-500')}
+                    >
+                      <Upload className="h-3 w-3" /> Upload File
+                    </button>
+                  </div>
+                  <Field label={uploadMode === 'UPLOAD' ? 'Judul (opsional, default nama file)' : 'Judul *'}>
                     <Input
                       value={formTitle}
                       onChange={(e) => setFormTitle(e.target.value)}
                       placeholder="mis. SOP Pengajuan Pembelian"
-                      required
-                      minLength={2}
+                      required={uploadMode === 'PASTE'}
+                      minLength={uploadMode === 'PASTE' ? 2 : undefined}
                       maxLength={200}
                     />
                   </Field>
-                  <Field label={`Konten * (${formContent.length} karakter, min. 30)`}>
+                  {uploadMode === 'UPLOAD' && (
+                    <Field label="Lampiran File * (maks. 5 MB)">
+                      <Input
+                        type="file"
+                        accept=".txt,.md,.csv,.json,.pdf,.doc,.docx,.xlsx,.png,.jpg,.jpeg"
+                        onChange={(e) => setSelectedFile(e.target.files?.[0] ?? null)}
+                      />
+                    </Field>
+                  )}
+                  <Field label={uploadMode === 'UPLOAD' ? 'Ringkasan / teks tambahan untuk indeks RAG (opsional)' : `Konten * (${formContent.length} karakter, min. 30)`}>
                     <Textarea
                       value={formContent}
                       onChange={(e) => setFormContent(e.target.value)}
-                      placeholder="Tempel isi dokumen di sini..."
-                      rows={10}
-                      required
-                      minLength={30}
+                      placeholder={uploadMode === 'UPLOAD' ? 'Opsional: catatan pencarian atau ringkasan dokumen...' : 'Tempel isi dokumen di sini...'}
+                      rows={uploadMode === 'UPLOAD' ? 4 : 10}
+                      required={uploadMode === 'PASTE'}
+                      minLength={uploadMode === 'PASTE' ? 30 : undefined}
                     />
                   </Field>
                   <div className="flex justify-end gap-2">
                     <Button type="button" variant="outline" onClick={() => setShowForm(false)}>Batal</Button>
-                    <Button type="submit" loading={create.isPending} disabled={!contentValid}>Simpan & Indeks</Button>
+                    <Button type="submit" loading={create.isPending} disabled={!contentValid}>
+                      {uploadMode === 'UPLOAD' ? 'Unggah & Indeks' : 'Simpan & Indeks'}
+                    </Button>
                   </div>
                 </form>
               )}
@@ -254,11 +307,23 @@ export default function DocumentsPage() {
                           <TD className="whitespace-nowrap text-right tabular-nums">{row._count.chunks}</TD>
                           <TD className="whitespace-nowrap">{formatDate(row.createdAt)}</TD>
                           <TD className="whitespace-nowrap text-right">
-                            {canManage && (
-                              <Button variant="ghost" size="icon" onClick={() => handleDelete(row)} disabled={del.isPending} aria-label={`Hapus ${row.title}`}>
-                                <Trash2 className="h-4 w-4 text-rose-500" />
-                              </Button>
-                            )}
+                            <div className="inline-flex items-center gap-1">
+                              {row.storageKey && (
+                                <a
+                                  href={`/api/v1/documents/${row.id}/download`}
+                                  className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 hover:text-indigo-600 dark:hover:bg-slate-800"
+                                  title="Unduh lampiran"
+                                  aria-label={`Unduh ${row.title}`}
+                                >
+                                  <Download className="h-4 w-4" />
+                                </a>
+                              )}
+                              {canManage && (
+                                <Button variant="ghost" size="icon" onClick={() => handleDelete(row)} disabled={del.isPending} aria-label={`Hapus ${row.title}`}>
+                                  <Trash2 className="h-4 w-4 text-rose-500" />
+                                </Button>
+                              )}
+                            </div>
                           </TD>
                         </TR>
                       ))}

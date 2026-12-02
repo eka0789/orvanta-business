@@ -3,7 +3,7 @@ import { cookies } from 'next/headers'
 import { z } from 'zod'
 import { createHash, randomBytes } from 'crypto'
 import bcrypt from 'bcryptjs'
-import { ok, parseBody, rateLimit, fail, renderError, audit } from '@/server/api'
+import { ok, parseBody, rateLimitDistributed, fail, renderError, audit } from '@/server/api'
 import { getPlatformAdminSession, getTenantContext, revokeAllUserSessions } from '@/server/auth/session'
 import { prisma } from '@/server/db'
 import { getMailer } from '@/server/services/mailer'
@@ -18,7 +18,7 @@ const forgotSchema = z.object({ email: z.string().email() })
 
 export const POST = async (req: NextRequest) => {
   try {
-    rateLimit('forgot:' + (req.headers.get('x-forwarded-for') ?? 'local'), 10, 60_000)
+    await rateLimitDistributed('forgot:' + (req.headers.get('x-forwarded-for') ?? 'local'), 10, 60_000)
     const { email } = await parseBody(req, forgotSchema)
     const user = await prisma.user.findUnique({ where: { email: email.toLowerCase() } })
     const generic = { message: 'Jika email terdaftar, instruksi reset telah dikirim.' }
@@ -47,7 +47,7 @@ const resetSchema = z.object({ token: z.string().min(20), password: z.string().m
 
 export const PUT = async (req: NextRequest) => {
   try {
-    rateLimit('reset:' + (req.headers.get('x-forwarded-for') ?? 'local'), 10, 60_000)
+    await rateLimitDistributed('reset:' + (req.headers.get('x-forwarded-for') ?? 'local'), 10, 60_000)
     const { token, password } = await parseBody(req, resetSchema)
     const row = await prisma.passwordResetToken.findUnique({
       where: { tokenHash: createHash('sha256').update(token).digest('hex') },
@@ -79,7 +79,7 @@ export const PATCH = async (req: NextRequest) => {
     const userId = ctx?.userId ?? admin?.id
     if (!userId) return fail('UNAUTHORIZED', 'Authentication required', 401)
 
-    rateLimit(`pw-change:${userId}`, 10, 60_000)
+    await rateLimitDistributed(`pw-change:${userId}`, 10, 60_000)
     const { currentPassword, newPassword } = await parseBody(req, changeSchema)
     if (currentPassword === newPassword) {
       return fail('VALIDATION_ERROR', 'Password baru harus berbeda dari password saat ini', 422)

@@ -1,6 +1,6 @@
 import { NextRequest } from 'next/server'
 import { z } from 'zod'
-import { ok, parseBody, rateLimit, fail, renderError, audit } from '@/server/api'
+import { ok, parseBody, rateLimitDistributed, fail, renderError, audit } from '@/server/api'
 import { prisma } from '@/server/db'
 import { verifyTotp } from '@/server/auth/totp'
 import { createSession, setSessionCookie, verifyMfaChallenge } from '@/server/auth/session'
@@ -11,7 +11,7 @@ const schema = z.object({ challenge: z.string(), code: z.string().length(6) })
 export const POST = async (req: NextRequest) => {
   try {
     const ip = req.headers.get('x-forwarded-for') ?? 'local'
-    rateLimit('mfa:' + ip, 10, 60_000)
+    await rateLimitDistributed('mfa:' + ip, 10, 60_000)
     const { challenge, code } = await parseBody(req, schema)
     let parsed: { uid: string; tid?: string }
     try {

@@ -2,7 +2,7 @@ import { NextRequest } from 'next/server'
 import { z } from 'zod'
 import bcrypt from 'bcryptjs'
 import { prisma } from '@/server/db'
-import { ok, fail, parseBody, rateLimit, audit, renderError } from '@/server/api'
+import { ok, fail, parseBody, rateLimitDistributed, audit, renderError } from '@/server/api'
 import { createMfaChallenge, createSession, setSessionCookie } from '@/server/auth/session'
 
 const loginSchema = z.object({
@@ -14,7 +14,7 @@ const loginSchema = z.object({
 export async function POST(req: NextRequest) {
   try {
     const ip = req.headers.get('x-forwarded-for') ?? 'local'
-    rateLimit(`login:${ip}`, 30, 60_000)
+    await rateLimitDistributed(`login:${ip}`, 30, 60_000)
     const { email, password, tenantSlug } = await parseBody(req, loginSchema)
 
     const user = await prisma.user.findUnique({

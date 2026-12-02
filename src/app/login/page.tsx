@@ -128,7 +128,10 @@ export default function LoginPage() {
               <Field label="Password">
                 <Input type="password" value={password} onChange={(e) => setPassword(e.target.value)} placeholder="••••••••" required autoComplete="current-password" />
               </Field>
-              <div className="flex justify-end">
+              <div className="flex items-center justify-between">
+                <Link href="/register" className="text-xs font-medium text-slate-500 hover:text-indigo-600 hover:underline dark:text-slate-400 dark:hover:text-indigo-400">
+                  Daftar perusahaan baru
+                </Link>
                 <Link href="/reset-password" className="text-xs font-medium text-indigo-600 hover:underline dark:text-indigo-400">
                   Lupa password?
                 </Link>

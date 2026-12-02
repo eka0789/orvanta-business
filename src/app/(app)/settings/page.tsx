@@ -13,7 +13,7 @@ import {
 } from '@/components/ui'
 import { useToast } from '@/components/toast'
 import { useConfirm } from '@/components/confirm'
-import { Building2, Users, Plus, ShieldCheck, History, BookOpen, Download, FileSpreadsheet } from 'lucide-react'
+import { Building2, Users, Plus, ShieldCheck, History, BookOpen, Download, FileSpreadsheet, MapPin, Upload, Pencil } from 'lucide-react'
 
 // ── Widened session shapes (read-only; /auth/me returns full company + tenant) ──
 interface CompanyProfile {
@@ -53,19 +53,23 @@ interface UserWriteResult { id?: string; email?: string; updated?: boolean; erro
 
 const TABS = [
   { id: 'company', label: 'Perusahaan' },
+  { id: 'branches', label: 'Cabang & Gudang', perm: 'settings.view' },
   { id: 'users', label: 'Pengguna & Peran', perm: 'users.manage' },
   { id: 'security', label: 'Keamanan Akun' },
   { id: 'audit', label: 'Audit Log', perm: 'settings.view' },
   { id: 'accounting', label: 'Akuntansi & Workflow', perm: 'settings.manage' },
+  { id: 'import', label: 'Import Data', perm: 'settings.manage' },
 ] as const
 type TabId = (typeof TABS)[number]['id']
 
 const TAB_ICONS: Record<TabId, ReactNode> = {
   company: <Building2 className="mr-1.5 inline h-3.5 w-3.5" />,
+  branches: <MapPin className="mr-1.5 inline h-3.5 w-3.5" />,
   users: <Users className="mr-1.5 inline h-3.5 w-3.5" />,
   security: <ShieldCheck className="mr-1.5 inline h-3.5 w-3.5" />,
   audit: <History className="mr-1.5 inline h-3.5 w-3.5" />,
   accounting: <BookOpen className="mr-1.5 inline h-3.5 w-3.5" />,
+  import: <Upload className="mr-1.5 inline h-3.5 w-3.5" />,
 }
 
 const VALUATION_LABEL: Record<string, string> = {
@@ -103,17 +107,57 @@ export default function SettingsPage() {
       </div>
 
       {tab === 'company' && <CompanyTab />}
+      {tab === 'branches' && <BranchesTab />}
       {tab === 'users' && <UsersTab />}
       {tab === 'security' && <SecurityTab />}
       {tab === 'audit' && <AuditLogTab />}
       {tab === 'accounting' && <AccountingWorkflowTab />}
+      {tab === 'import' && <ImportTab />}
     </div>
   )
 }
 
 // ── Tab: Perusahaan ──
 function CompanyTab() {
+  const can = useCan()
+  const toast = useToast()
+  const qc = useQueryClient()
   const { data, isLoading, error, refetch } = useSession()
+  const [editing, setEditing] = useState(false)
+  const [form, setForm] = useState({
+    legalName: '',
+    brandName: '',
+    taxId: '',
+    address: '',
+    city: '',
+    province: '',
+    phone: '',
+    email: '',
+    taxRatePercent: '11',
+  })
+
+  const saveCompany = useMutation({
+    mutationFn: () => api('/companies', {
+      method: 'PATCH',
+      body: JSON.stringify({
+        legalName: form.legalName.trim(),
+        brandName: form.brandName.trim() || null,
+        taxId: form.taxId.trim() || null,
+        address: form.address.trim() || null,
+        city: form.city.trim() || null,
+        province: form.province.trim() || null,
+        phone: form.phone.trim() || null,
+        email: form.email.trim() || null,
+        taxRatePercent: Number(form.taxRatePercent || 0),
+      }),
+    }),
+    onSuccess: () => {
+      toast.success('Profil perusahaan diperbarui')
+      setEditing(false)
+      void qc.invalidateQueries({ queryKey: ['session'] })
+    },
+    onError: (e: Error) => toast.error('Gagal menyimpan profil', e.message),
+  })
 
   if (isLoading) {
     return (
@@ -128,25 +172,94 @@ function CompanyTab() {
   const company: CompanyProfile | null = data.company
   const tenant: TenantProfile | null = data.tenant
 
+  const startEdit = () => {
+    setForm({
+      legalName: company?.legalName ?? tenant?.name ?? '',
+      brandName: company?.brandName ?? '',
+      taxId: company?.taxId ?? '',
+      address: company?.address ?? '',
+      city: company?.city ?? '',
+      province: company?.province ?? '',
+      phone: company?.phone ?? '',
+      email: company?.email ?? '',
+      taxRatePercent: String(company?.taxRatePercent ?? 11),
+    })
+    setEditing(true)
+  }
+
   return (
     <div className="space-y-4">
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
         <Card>
-          <CardHeader title="Profil Perusahaan" subtitle="Data badan usaha terdaftar" />
-          <dl className="space-y-2.5 p-5 text-sm">
-            <InfoRow label="Nama legal" value={company?.legalName ?? '—'} />
-            <InfoRow label="Nama brand" value={company?.brandName ?? '—'} />
-            <InfoRow label="NPWP" value={company?.taxId ?? '—'} />
-            <InfoRow label="Alamat" value={company?.address ?? '—'} />
-            <InfoRow label="Kota" value={[company?.city, company?.province].filter(Boolean).join(', ') || '—'} />
-            <InfoRow label="Negara" value={company?.country ?? '—'} />
-            <InfoRow label="Telepon" value={company?.phone ?? '—'} />
-            <InfoRow label="Email" value={company?.email ?? '—'} />
-            <InfoRow
-              label="Tarif PPN"
-              value={company?.taxRatePercent !== undefined && company?.taxRatePercent !== null ? `${formatNumber(company.taxRatePercent)}%` : '—'}
-            />
-          </dl>
+          <CardHeader
+            title="Profil Perusahaan"
+            subtitle="Data badan usaha terdaftar"
+            action={can('settings.manage') && !editing ? (
+              <Button variant="outline" size="sm" onClick={startEdit}>
+                <Pencil className="h-3.5 w-3.5" /> Edit Profil
+              </Button>
+            ) : undefined}
+          />
+          {editing ? (
+            <form
+              className="grid grid-cols-1 gap-3 p-5 sm:grid-cols-2"
+              onSubmit={(e) => {
+                e.preventDefault()
+                saveCompany.mutate()
+              }}
+            >
+              <div className="sm:col-span-2">
+                <Field label="Nama Legal *">
+                  <Input value={form.legalName} onChange={(e) => setForm({ ...form, legalName: e.target.value })} required minLength={2} />
+                </Field>
+              </div>
+              <Field label="Nama Brand">
+                <Input value={form.brandName} onChange={(e) => setForm({ ...form, brandName: e.target.value })} />
+              </Field>
+              <Field label="NPWP">
+                <Input value={form.taxId} onChange={(e) => setForm({ ...form, taxId: e.target.value })} />
+              </Field>
+              <div className="sm:col-span-2">
+                <Field label="Alamat">
+                  <Input value={form.address} onChange={(e) => setForm({ ...form, address: e.target.value })} />
+                </Field>
+              </div>
+              <Field label="Kota">
+                <Input value={form.city} onChange={(e) => setForm({ ...form, city: e.target.value })} />
+              </Field>
+              <Field label="Provinsi">
+                <Input value={form.province} onChange={(e) => setForm({ ...form, province: e.target.value })} />
+              </Field>
+              <Field label="Telepon">
+                <Input value={form.phone} onChange={(e) => setForm({ ...form, phone: e.target.value })} />
+              </Field>
+              <Field label="Email">
+                <Input type="email" value={form.email} onChange={(e) => setForm({ ...form, email: e.target.value })} />
+              </Field>
+              <Field label="Tarif PPN (%)">
+                <Input type="number" min={0} max={100} step="0.5" value={form.taxRatePercent} onChange={(e) => setForm({ ...form, taxRatePercent: e.target.value })} />
+              </Field>
+              <div className="flex items-end justify-end gap-2 sm:col-span-2">
+                <Button type="button" variant="outline" size="sm" onClick={() => setEditing(false)}>Batal</Button>
+                <Button type="submit" size="sm" loading={saveCompany.isPending}>Simpan Perubahan</Button>
+              </div>
+            </form>
+          ) : (
+            <dl className="space-y-2.5 p-5 text-sm">
+              <InfoRow label="Nama legal" value={company?.legalName ?? '—'} />
+              <InfoRow label="Nama brand" value={company?.brandName ?? '—'} />
+              <InfoRow label="NPWP" value={company?.taxId ?? '—'} />
+              <InfoRow label="Alamat" value={company?.address ?? '—'} />
+              <InfoRow label="Kota" value={[company?.city, company?.province].filter(Boolean).join(', ') || '—'} />
+              <InfoRow label="Negara" value={company?.country ?? '—'} />
+              <InfoRow label="Telepon" value={company?.phone ?? '—'} />
+              <InfoRow label="Email" value={company?.email ?? '—'} />
+              <InfoRow
+                label="Tarif PPN"
+                value={company?.taxRatePercent !== undefined && company?.taxRatePercent !== null ? `${formatNumber(company.taxRatePercent)}%` : '—'}
+              />
+            </dl>
+          )}
         </Card>
 
         <Card>
@@ -159,10 +272,6 @@ function CompanyTab() {
           </dl>
         </Card>
       </div>
-
-      <p className="rounded-lg border border-slate-200 bg-slate-50 px-4 py-2.5 text-xs text-slate-500 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-400">
-        Perubahan profil perusahaan: backlog.
-      </p>
     </div>
   )
 }
@@ -944,5 +1053,263 @@ function AccountingWorkflowTab() {
         )}
       </Card>
     </div>
+  )
+}
+
+// ── Tab: Cabang & Gudang ──
+interface BranchRow {
+  id: string
+  code: string
+  name: string
+  address: string | null
+  isCentral: boolean
+  isActive: boolean
+  warehouses: { id: string; code: string; name: string; isActive: boolean }[]
+}
+
+function BranchesTab() {
+  const can = useCan()
+  const canManage = can('settings.manage')
+  const toast = useToast()
+  const qc = useQueryClient()
+
+  const { data, isLoading, error, refetch } = useQuery({
+    queryKey: ['branches-list'],
+    queryFn: () => api<{ items: BranchRow[] }>('/branches'),
+  })
+
+  const [bCode, setBCode] = useState('')
+  const [bName, setBName] = useState('')
+  const [bAddress, setBAddress] = useState('')
+
+  const [wBranchId, setWBranchId] = useState('')
+  const [wCode, setWCode] = useState('')
+  const [wName, setWName] = useState('')
+
+  const createBranch = useMutation({
+    mutationFn: () => api('/branches', {
+      method: 'POST',
+      body: JSON.stringify({ code: bCode.trim(), name: bName.trim(), address: bAddress.trim() || null }),
+    }),
+    onSuccess: () => {
+      toast.success('Cabang berhasil ditambahkan')
+      setBCode('')
+      setBName('')
+      setBAddress('')
+      void qc.invalidateQueries({ queryKey: ['branches-list'] })
+      void qc.invalidateQueries({ queryKey: ['session'] })
+    },
+    onError: (e: Error) => toast.error('Gagal menambah cabang', e.message),
+  })
+
+  const createWarehouse = useMutation({
+    mutationFn: () => api('/branches', {
+      method: 'PATCH',
+      body: JSON.stringify({
+        branchId: wBranchId || data?.items[0]?.id,
+        code: wCode.trim(),
+        name: wName.trim(),
+      }),
+    }),
+    onSuccess: () => {
+      toast.success('Gudang berhasil ditambahkan')
+      setWCode('')
+      setWName('')
+      void qc.invalidateQueries({ queryKey: ['branches-list'] })
+      void qc.invalidateQueries({ queryKey: ['master-data'] })
+    },
+    onError: (e: Error) => toast.error('Gagal menambah gudang', e.message),
+  })
+
+  return (
+    <div className="space-y-6">
+      <Card>
+        <CardHeader title="Daftar Cabang & Gudang" subtitle="Lokasi operasional serta gudang penyimpanan stok" />
+        {isLoading ? (
+          <TableSkeleton rows={4} cols={4} />
+        ) : error ? (
+          <ErrorState message={error.message} onRetry={refetch} />
+        ) : !data?.items.length ? (
+          <EmptyState title="Belum ada cabang" description="Tambahkan cabang pertama untuk mulai mengelola gudang." />
+        ) : (
+          <Table>
+            <THead><TR><TH>Kode</TH><TH>Nama Cabang</TH><TH>Alamat</TH><TH>Gudang</TH><TH>Status</TH></TR></THead>
+            <TBody>
+              {data.items.map((b) => (
+                <TR key={b.id}>
+                  <TD className="font-mono text-xs font-medium text-slate-900 dark:text-slate-100">
+                    {b.code} {b.isCentral && <Badge status="ACTIVE">Pusat</Badge>}
+                  </TD>
+                  <TD className="font-medium">{b.name}</TD>
+                  <TD className="text-xs text-slate-500">{b.address ?? '—'}</TD>
+                  <TD className="text-xs">
+                    {b.warehouses.length === 0 ? '—' : b.warehouses.map((w) => `${w.code} (${w.name})`).join(', ')}
+                  </TD>
+                  <TD><Badge status={b.isActive ? 'ACTIVE' : 'INACTIVE'}>{b.isActive ? 'Aktif' : 'Nonaktif'}</Badge></TD>
+                </TR>
+              ))}
+            </TBody>
+          </Table>
+        )}
+      </Card>
+
+      {canManage && (
+        <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
+          <Card>
+            <CardHeader title="Tambah Cabang Baru" subtitle="Sesuai kuota cabang pada paket langganan" />
+            <form
+              className="space-y-3 p-5"
+              onSubmit={(e) => {
+                e.preventDefault()
+                createBranch.mutate()
+              }}
+            >
+              <Field label="Kode Cabang *"><Input value={bCode} onChange={(e) => setBCode(e.target.value)} placeholder="mis. B04" required minLength={2} /></Field>
+              <Field label="Nama Cabang *"><Input value={bName} onChange={(e) => setBName(e.target.value)} placeholder="mis. Cabang Bandung" required minLength={2} /></Field>
+              <Field label="Alamat"><Input value={bAddress} onChange={(e) => setBAddress(e.target.value)} placeholder="Jl. Soekarno Hatta..." /></Field>
+              <Button type="submit" size="sm" loading={createBranch.isPending}><Plus className="h-4 w-4" /> Tambah Cabang</Button>
+            </form>
+          </Card>
+
+          <Card>
+            <CardHeader title="Tambah Gudang" subtitle="Tambahkan gudang baru ke salah satu cabang" />
+            <form
+              className="space-y-3 p-5"
+              onSubmit={(e) => {
+                e.preventDefault()
+                createWarehouse.mutate()
+              }}
+            >
+              <Field label="Cabang *">
+                <Select value={wBranchId || data?.items[0]?.id || ''} onChange={(e) => setWBranchId(e.target.value)}>
+                  {(data?.items ?? []).map((b) => <option key={b.id} value={b.id}>{b.code} — {b.name}</option>)}
+                </Select>
+              </Field>
+              <Field label="Kode Gudang *"><Input value={wCode} onChange={(e) => setWCode(e.target.value)} placeholder="mis. WH-04" required minLength={2} /></Field>
+              <Field label="Nama Gudang *"><Input value={wName} onChange={(e) => setWName(e.target.value)} placeholder="mis. Gudang Bandung" required minLength={2} /></Field>
+              <Button type="submit" size="sm" loading={createWarehouse.isPending} disabled={!data?.items.length}><Plus className="h-4 w-4" /> Tambah Gudang</Button>
+            </form>
+          </Card>
+        </div>
+      )}
+    </div>
+  )
+}
+
+// ── Tab: Import Data Massal (CSV / Excel) ──
+interface ImportResult {
+  entity: string
+  totalRows: number
+  created: number
+  updated: number
+  failed: number
+  errors: { row: number; message: string }[]
+}
+
+const IMPORT_TEMPLATES: Record<'products' | 'customers' | 'suppliers', { headers: string[]; sample: (string | number)[] }> = {
+  products: {
+    headers: ['code', 'name', 'type', 'baseUnitCode', 'categoryCode', 'defaultPrice', 'minStock', 'reorderPoint'],
+    sample: ['SKU-100', 'Contoh Produk Baru', 'GOODS', 'PCS', 'UMUM', 25000, 10, 20],
+  },
+  customers: {
+    headers: ['code', 'name', 'email', 'phone', 'city', 'address', 'creditLimit', 'paymentTermDays'],
+    sample: ['C-100', 'PT Pelanggan Baru', 'purchasing@pelanggan.co.id', '08123456789', 'Jakarta', 'Jl. Sudirman 10', 25000000, 30],
+  },
+  suppliers: {
+    headers: ['code', 'name', 'email', 'phone', 'address', 'paymentTermDays'],
+    sample: ['S-100', 'PT Pemasok Nusantara', 'sales@pemasok.co.id', '0215551234', 'Bekasi', 30],
+  },
+}
+
+function ImportTab() {
+  const toast = useToast()
+  const qc = useQueryClient()
+  const [entity, setEntity] = useState<'products' | 'customers' | 'suppliers'>('products')
+  const [file, setFile] = useState<File | null>(null)
+  const [result, setResult] = useState<ImportResult | null>(null)
+
+  const runImport = useMutation({
+    mutationFn: async () => {
+      if (!file) throw new Error('Pilih file CSV atau XLSX terlebih dahulu')
+      const fd = new FormData()
+      fd.append('entity', entity)
+      fd.append('file', file)
+      const res = await fetch('/api/v1/imports', {
+        method: 'POST',
+        credentials: 'same-origin',
+        body: fd,
+      })
+      const json = (await res.json()) as { ok?: boolean; data?: ImportResult; error?: { message?: string } }
+      if (!res.ok || !json.ok || !json.data) {
+        throw new Error(json.error?.message ?? 'Import gagal')
+      }
+      return json.data
+    },
+    onSuccess: (res) => {
+      setResult(res)
+      setFile(null)
+      toast.success('Import selesai', `Dibuat: ${res.created}, Diperbarui: ${res.updated}, Gagal: ${res.failed}`)
+      void qc.invalidateQueries({ queryKey: ['master-data'] })
+      void qc.invalidateQueries({ queryKey: ['products'] })
+    },
+    onError: (e: Error) => toast.error('Import gagal', e.message),
+  })
+
+  const downloadTemplate = () => {
+    const tpl = IMPORT_TEMPLATES[entity]
+    exportCsv(`template-${entity}`, tpl.headers, [tpl.sample])
+  }
+
+  return (
+    <Card>
+      <CardHeader
+        title="Import Data Massal (CSV / Excel)"
+        subtitle="Migrasi cepat produk, pelanggan, atau supplier (maks. 500 baris per unggahan)"
+        action={(
+          <Button variant="outline" size="sm" onClick={downloadTemplate}>
+            <Download className="h-3.5 w-3.5" /> Unduh Template CSV
+          </Button>
+        )}
+      />
+      <div className="space-y-5 p-5">
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+          <Field label="Target Data">
+            <Select value={entity} onChange={(e) => { setEntity(e.target.value as typeof entity); setResult(null) }}>
+              <option value="products">Produk & SKU</option>
+              <option value="customers">Pelanggan</option>
+              <option value="suppliers">Supplier / Pemasok</option>
+            </Select>
+          </Field>
+          <Field label="File (.csv atau .xlsx)">
+            <Input type="file" accept=".csv,.xlsx" onChange={(e) => setFile(e.target.files?.[0] ?? null)} />
+          </Field>
+        </div>
+
+        <div className="flex items-center justify-between">
+          <p className="text-xs text-slate-500">Kode yang sudah ada akan diperbarui (upsert by code).</p>
+          <Button size="sm" loading={runImport.isPending} disabled={!file} onClick={() => runImport.mutate()}>
+            <Upload className="h-4 w-4" /> Jalankan Import
+          </Button>
+        </div>
+
+        {result && (
+          <div className="space-y-3 rounded-lg border border-slate-200 p-4 dark:border-slate-800">
+            <div className="flex flex-wrap gap-4 text-sm">
+              <span>Total Baris: <strong>{result.totalRows}</strong></span>
+              <span className="text-emerald-600">Dibuat: <strong>{result.created}</strong></span>
+              <span className="text-indigo-600">Diperbarui: <strong>{result.updated}</strong></span>
+              <span className="text-rose-600">Gagal: <strong>{result.failed}</strong></span>
+            </div>
+            {result.errors.length > 0 && (
+              <ul className="max-h-40 space-y-1 overflow-y-auto text-xs text-rose-600">
+                {result.errors.map((err, idx) => (
+                  <li key={`${err.row}-${idx}`}>Baris {err.row}: {err.message}</li>
+                ))}
+              </ul>
+            )}
+          </div>
+        )}
+      </div>
+    </Card>
   )
 }

@@ -4,6 +4,7 @@ import { requirePermission } from '@/server/auth/session'
 import { prisma } from '@/server/db'
 import { requireEntitlement } from '@/server/auth/entitlement'
 import { ingestDocument, ContentError } from '@/server/services/document-service'
+import { getStorageProvider } from '@/server/services/storage'
 
 /** Daftar dokumen knowledge base (paginated, newest first). */
 export const GET = withTenant(async (req, ctx) => {
@@ -38,10 +39,76 @@ const createSchema = z.object({
   sizeBytes: z.number().int().nonnegative().optional(),
 })
 
-/** Tambah dokumen + indeks chunk (RAG lokal) dalam satu transaksi. */
+const MAX_UPLOAD_BYTES = 5 * 1024 * 1024
+
+function isTextExtractable(fileName: string, mimeType: string): boolean {
+  if (mimeType.startsWith('text/') || mimeType === 'application/json') return true
+  return /\.(txt|md|csv|json|log)$/i.test(fileName)
+}
+
+/** Tambah dokumen + indeks chunk (RAG lokal) dalam satu transaksi; dukung JSON paste atau multipart upload. */
 export const POST = withTenant(async (req, ctx) => {
   requirePermission(ctx, 'documents.manage')
   await requireEntitlement(ctx.tenantId, 'documents')
+  const ct = req.headers.get('content-type') ?? ''
+
+  if (ct.includes('multipart/form-data')) {
+    const form = await req.formData()
+    const file = form.get('file')
+    if (!(file instanceof File)) {
+      return fail('VALIDATION_ERROR', 'File wajib diunggah pada mode multipart', 422)
+    }
+    if (file.size === 0 || file.size > MAX_UPLOAD_BYTES) {
+      return fail('VALIDATION_ERROR', 'Ukuran file harus antara 1 byte dan 5 MB', 422)
+    }
+
+    const rawTitle = String(form.get('title') ?? '').trim() || file.name
+    const rawContent = String(form.get('content') ?? '').trim()
+    const safeFileName = file.name.replace(/[^\w.\-() ]+/g, '_')
+    const mimeType = file.type || 'application/octet-stream'
+    const buf = Buffer.from(await file.arrayBuffer())
+
+    let extracted = rawContent
+    if (!extracted && isTextExtractable(safeFileName, mimeType)) {
+      extracted = buf.toString('utf8').slice(0, 200_000)
+    }
+    if (extracted.trim().length < 30) {
+      extracted = [
+        `Dokumen terunggah: ${rawTitle}`,
+        `Nama file: ${safeFileName} (${mimeType}, ${file.size} bytes).`,
+        extracted,
+      ].filter(Boolean).join('\n').trim()
+    }
+
+    const storage = getStorageProvider()
+    const stored = await storage.put(
+      `tenants/${ctx.tenantId}/docs/${Date.now()}-${safeFileName}`,
+      buf,
+      mimeType,
+    )
+
+    try {
+      const doc = await prisma.$transaction((tx) =>
+        ingestDocument(tx, ctx, {
+          title: rawTitle.slice(0, 200),
+          content: extracted.slice(0, 200_000),
+          sourceType: 'UPLOAD',
+          fileName: safeFileName,
+          mimeType,
+          sizeBytes: file.size,
+          storageKey: stored.key,
+        }),
+      )
+      await audit(ctx, 'UPLOAD', 'KnowledgeDocument', doc.id, {
+        title: doc.title, fileName: safeFileName, storageProvider: storage.name,
+      })
+      return ok({ id: doc.id, title: doc.title, chunkCount: doc.chunkCount, storageKey: stored.key }, 201)
+    } catch (e) {
+      if (e instanceof ContentError) return fail('CONTENT_ERROR', e.message, 422)
+      throw e
+    }
+  }
+
   const body = await parseBody(req, createSchema)
   try {
     const doc = await prisma.$transaction((tx) => ingestDocument(tx, ctx, body))

@@ -116,6 +116,7 @@ export interface IngestDocumentInput {
   fileName?: string | null
   mimeType?: string | null
   sizeBytes?: number
+  storageKey?: string | null
 }
 
 /**
@@ -140,6 +141,7 @@ export async function ingestDocument(tx: Tx, ctx: TenantContext, input: IngestDo
       fileName: input.fileName ?? null,
       mimeType: input.mimeType ?? null,
       sizeBytes: input.sizeBytes ?? content.length,
+      storageKey: input.storageKey ?? null,
       content,
       uploadedBy: ctx.userId,
     },

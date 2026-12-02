@@ -38,6 +38,39 @@ function statusFor(code: string): number {
   }
 }
 
+/** Defense-in-depth CSRF check: validates Origin host on mutating browser requests. */
+export function assertTrustedOrigin(req: NextRequest): void {
+  if (!['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method.toUpperCase())) return
+  const origin = req.headers.get('origin')
+  if (!origin) return
+
+  let originHost: string
+  try {
+    originHost = new URL(origin).host.toLowerCase()
+  } catch {
+    throw new BusinessError('FORBIDDEN', 'Invalid Origin header')
+  }
+
+  const allowedHosts = new Set<string>()
+  const forwardedHost = req.headers.get('x-forwarded-host')
+  const hostHeader = req.headers.get('host')
+  if (forwardedHost) allowedHosts.add(forwardedHost.split(',')[0].trim().toLowerCase())
+  if (hostHeader) allowedHosts.add(hostHeader.toLowerCase())
+  if (req.nextUrl?.host) allowedHosts.add(req.nextUrl.host.toLowerCase())
+  const appUrl = process.env.APP_URL?.trim()
+  if (appUrl) {
+    try {
+      allowedHosts.add(new URL(appUrl).host.toLowerCase())
+    } catch {
+      // ignore invalid APP_URL
+    }
+  }
+
+  if (allowedHosts.size > 0 && !allowedHosts.has(originHost)) {
+    throw new BusinessError('FORBIDDEN', 'Cross-origin request blocked')
+  }
+}
+
 /** Authenticated+tenant-scoped route wrapper with Request-ID + structured error logging. */
 export function withTenant(
   handler: (req: NextRequest, ctx: TenantContext, params: Record<string, string>) => Promise<NextResponse>,
@@ -46,6 +79,7 @@ export function withTenant(
     const requestId = req.headers.get('x-request-id') ?? randomUUID()
     let auth: TenantContext | null = null
     try {
+      assertTrustedOrigin(req)
       auth = await getTenantContext()
       if (!auth) {
         const res = fail('UNAUTHORIZED', 'Authentication required', 401)

@@ -1391,6 +1391,7 @@ model KnowledgeDocument {
   fileName   String?
   mimeType   String?
   sizeBytes  Int      @default(0)
+  storageKey String?
   content    String // teks hasil ekstraksi (RAG source)
   uploadedBy String
   createdAt  DateTime @default(now())
