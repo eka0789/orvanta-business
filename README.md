@@ -10,7 +10,7 @@ Enterprise Business Management ERP SaaS — ERP, CRM, Inventory, Finance, HR, AI
 ![TypeScript](https://img.shields.io/badge/TypeScript-strict-3178C6?logo=typescript&logoColor=white)
 ![Next.js](https://img.shields.io/badge/Next.js-15-black?logo=next.js)
 ![Prisma](https://img.shields.io/badge/Prisma-ORM-2D3748?logo=prisma)
-![Tests](https://img.shields.io/badge/tests-42%20passed-22C55E)
+![Tests](https://img.shields.io/badge/tests-63%20passed-22C55E)
 ![Status](https://img.shields.io/badge/status-pilot%20ready-F59E0B)
 
 </div>
@@ -35,7 +35,7 @@ Enterprise Business Management ERP SaaS — ERP, CRM, Inventory, Finance, HR, AI
 | 👷 **HR & Payroll** | Karyawan, absensi, cuti, lembur → payroll dengan jurnal otomatis |
 | 🤖 **AI Intelligence** | Assistant (10 tools ber-RBAC), forecast stok statistik, report generator, RAG knowledge base, write-agent ber-approval |
 | 🏢 **SaaS Platform** | Multi-tenant, 4 plan + entitlement enforcement, billing, platform console |
-| ⚙️ **Platform** | Multi-company + konsolidasi, Excel export, audit log, MFA TOTP |
+| ⚙️ **Platform** | Multi-company + konsolidasi, self-registration & switch-tenant, audit log viewer, bulk import CSV, MFA TOTP, cron maintenance, Excel export |
 
 ## 📸 Tampilan Aplikasi
 

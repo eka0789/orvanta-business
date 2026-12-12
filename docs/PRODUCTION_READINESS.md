@@ -18,8 +18,8 @@ Tanggal: 2026-11-28 · Build: production standalone (exit 0) · Environment uji:
 | 10 Release | ✅ dokumen ini | dengan batasan di §5 |
 
 ## 2. Bukti testing
-- Vitest: **42/42** (integritas, isolasi tenant, retur, AI tools+eval+injection, payroll, depresiasi, bank recon, RAG, HR ops)
-- Smoke E2E: **44+ asersi** terhadap build produksi, dijalankan dua kali berturut-turut (idempoten) — termasuk reset password, departments, Excel export, payroll post, depresiasi 201/409, platform 403
+- Vitest: **63/63** (8 suite: integritas bisnis, isolasi tenant, retur, AI eval+prompt-injection, payroll, depresiasi, bank recon, RAG, HR ops, modul baru)
+- Smoke E2E: **96 asersi** terhadap build produksi, dijalankan dua kali berturut-turut (idempoten) — termasuk self-registration, switch-tenant, reset password, departments, Excel export, payroll post, depresiasi 201/409, platform 403
 - Load test **produksi**: SEMUA target p95 terpenuhi — products 112ms, dashboard 522ms, trial balance 104ms, inventory 73ms (, 8 worker × 25 req)
 - GUI: alur kunci diverifikasi di browser produksi (ronda sebelumnya + ronde ini)
 

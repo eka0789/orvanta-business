@@ -47,6 +47,12 @@ Auth: cookie `businessos_session` (httpOnly JWT). Tenant selalu dari session ser
 | `/finance/reports?report=` | GET | finance.view | trial-balance, pnl, balance-sheet, ar-aging, ap-aging, cash-flow |
 | `/finance/journals` | GET/POST/PUT | finance.* | POST manual (wajib balance), PUT = reverse |
 | `/approvals` | GET/POST | approvals.* | inbox + decide (multi-level, atomic) |
+| `/auth/register` | POST | public | self-registration tenant baru + owner (provisioning otomatis: role, COA, mapping, gudang) |
+| `/auth/switch-tenant` | POST | auth | ganti tenant aktif — user dengan membership di beberapa tenant (revoke token lama) |
+| `/audit-logs` | GET | settings.view / finance.view / users.manage | audit trail dengan filter action, entity, search, rentang tanggal |
+| `/imports` | POST | products.create / sales.order.create / purchasing.order.create | bulk import CSV: products, customers, suppliers (validasi per baris + ringkasan) |
+| `/cron/maintenance` | POST | CRON_SECRET (Bearer) | pembersihan idempoten: sesi kedaluwarsa, idempotency key, reset token, subscription |
+| `/documents/[id]/download` | GET | documents.view | unduh dokumen knowledge base |
 
 ## Idempotency
 
@@ -75,11 +81,11 @@ curl -b cj -X POST .../api/v1/sales/payments -H 'Idempotency-Key: pay-001' \
 curl -b cj '.../api/v1/finance/reports?report=trial-balance'
 ```
 
-Skrip lengkap: [`scripts/smoke-test.mjs`](../scripts/smoke-test.mjs) (18 asersi otomatis).
+Skrip lengkap: [`scripts/smoke-test.mjs`](../scripts/smoke-test.mjs) (96 asersi otomatis).
 
 ## Backlog API terdokumentasi
 
 - Form retur per-baris di UI (butuh endpoint detail invoice; posting retur sudah bisa via API)
 - Edit profil perusahaan (PUT /company)
 - AI: narrative LLM penuh (set `AI_API_KEY`/`AI_BASE_URL`/`AI_MODEL`), dokumen intelligence OCR+RAG, agent dengan aksi tulis ber-approval
-- `/subscriptions` self-service (Phase 6)
+- Payment gateway nyata di belakang abstraction MANUAL (billing flow sudah berjalan)
