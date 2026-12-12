@@ -1,5 +1,5 @@
 {
-  "timestamp": "2026-11-28T13:47:35.375Z",
+  "timestamp": "2026-12-12T06:28:45.675Z",
   "baseUrl": "http://localhost:3100",
   "concurrency": 8,
   "perWorker": 25,
@@ -7,22 +7,22 @@
   "results": [
     {
       "name": "read: products list",
-      "p95": 112,
+      "p95": 190,
       "n": 200
     },
     {
       "name": "read: dashboard summary",
-      "p95": 522,
+      "p95": 427,
       "n": 200
     },
     {
       "name": "read: trial balance",
-      "p95": 104,
+      "p95": 166,
       "n": 200
     },
     {
       "name": "read: inventory balances",
-      "p95": 73,
+      "p95": 109,
       "n": 200
     }
   ]
